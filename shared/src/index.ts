@@ -2,6 +2,7 @@ export * from './announcements';
 export * from './attendance';
 export * from './audit';
 export * from './auth';
+export * from './avatar';
 export * from './calendar';
 export * from './common';
 export * from './dashboard';

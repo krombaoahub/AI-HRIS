@@ -33,7 +33,7 @@ export const ChangePasswordSchema = z
   });
 export type ChangePasswordDTO = z.infer<typeof ChangePasswordSchema>;
 
-/** Returned by login, GET /auth/me and PATCH /profile. */
+/** Returned by login, GET /auth/me, PATCH /profile, and PUT and DELETE /profile/avatar. */
 export const CurrentUserSchema = z
   .object({
     user: FullEmployeeSchema,

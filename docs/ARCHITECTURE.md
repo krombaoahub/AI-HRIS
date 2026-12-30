@@ -4,9 +4,9 @@
 > **Rules:** `@backend` and `@frontend` must match these exact endpoints, Zod schemas, and JSON shapes.
 > If this document and `shared/` disagree on a schema, `shared/` wins.
 
-**Feature:** a Human Resource Information System (HRIS) with four roles (admin, HR, manager, employee): sign-in, employee directory, departments, leave with approvals and balances, a role-aware calendar, announcements, holidays, time in / time out, dashboard, audit log.
+**Feature:** a Human Resource Information System (HRIS) with four roles (admin, HR, manager, employee): sign-in, employee directory, own profile picture, departments, leave with approvals and balances, a role-aware calendar, announcements, holidays, time in / time out, dashboard, audit log.
 
-**Out of scope:** payroll, recruitment, file uploads, email, self-service password recovery, leave carry-over and proration, CORS, and serving the client from Express.
+**Out of scope:** payroll, recruitment, file uploads other than your own profile picture (so no documents, and no changing another person's picture), email, self-service password recovery, leave carry-over and proration, CORS, and serving the client from Express.
 
 ---
 
@@ -103,7 +103,7 @@ hris/
   docs/history/                one file per engineer
   shared/src/                  no package.json, tsconfig.json or node_modules in shared/
     index.ts                   re-exports everything below
-    errors.ts  common.ts  dates.ts  permissions.ts  auth.ts  employees.ts  departments.ts
+    errors.ts  common.ts  dates.ts  permissions.ts  auth.ts  avatar.ts  employees.ts  departments.ts
     leave.ts  attendance.ts  holidays.ts  announcements.ts  calendar.ts  dashboard.ts  audit.ts
   server/
     package.json  package-lock.json  .npmrc  .gitignore
@@ -118,10 +118,12 @@ hris/
       services/access.ts       viewer rules: who sees what (section 3)
       repositories/dataStore.ts            DataStore interface, Database types and schema
       repositories/memoryDataStore.ts  repositories/jsonFileDataStore.ts
+      repositories/avatarStore.ts          AvatarStore interface, in-memory and file versions
       middleware/              requireAuth, requirePermission, requireJson, requestLogger, errorHandler
       utils/                   appError, asyncHandler, parseRequest, password, sessionToken, cookies
     tests/                     *.test.ts, plus helpers in tests/helpers/
     data/hris.json             created at runtime, git-ignored
+    data/hris.json.avatars/    profile pictures, likewise
   client/
     package.json  package-lock.json  .npmrc  .gitignore
     index.html  tsconfig.json  vite.config.ts
@@ -129,6 +131,7 @@ hris/
     src/
       main.tsx  App.tsx  styles.css  labels.ts
       lib/utils.ts             cn()
+      lib/avatarImage.ts       crops and resizes a chosen picture; the only file that uses a canvas
       api/http.ts              request wrapper, ApiRequestError
       api/*.ts                 one file per resource, one function per endpoint
       auth/                    AuthProvider, useAuth, route guards
@@ -166,6 +169,14 @@ function parseRequest<S extends z.ZodTypeAny>(
 interface DataStore {
   read(): Readonly<Database>;                                      // callers must not modify it
   mutate<T>(change: (draft: Database) => T): Promise<T>;           // serialized and atomic
+  readonly avatars: AvatarStore;
+}
+
+// repositories/avatarStore.ts: rules in section 3, "Profile pictures"
+interface AvatarStore {
+  read(version: string): Promise<Buffer | null>;                   // null when there is no such picture
+  write(version: string, jpeg: Buffer): Promise<void>;             // complete and flushed, or rejects
+  remove(version: string): Promise<void>;                          // a missing picture is not an error
 }
 
 // app.ts: does not listen
@@ -191,7 +202,7 @@ function createApp(deps: AppDependencies): express.Express;
 
 1. `app.disable('x-powered-by')`, `app.disable('etag')`, `app.set('query parser', 'simple')`.
 2. `requestLogger`, only if `logRequest` was given.
-3. On `/api/v1`: set `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`.
+3. On `/api/v1`: set `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`. Only a successful `GET /employees/:id/avatar` replaces the `Cache-Control` (section 5.2).
 4. `app.options('*')` passes on `ROUTE_NOT_FOUND`. Without it Express answers OPTIONS itself with 200.
 5. The resource routers.
 6. `notFoundHandler`, then `errorHandler`, last.
@@ -225,7 +236,7 @@ All ids are UUID v4, set by the server. Text limits are in the shared input sche
 
 | Collection | Fields |
 |---|---|
-| `employees` | `id, name, email` (lower case, unique)`, username` (lower case, unique)`, passwordHash, mustChangePassword, role, status, position, departmentId?, managerId?, hireDate, phone, createdAt, updatedAt` |
+| `employees` | `id, name, email` (lower case, unique)`, username` (lower case, unique)`, passwordHash, mustChangePassword, role, status, position, departmentId?, managerId?, hireDate, phone, avatarVersion?, createdAt, updatedAt` |
 | `sessions` | `tokenHash, employeeId, createdAt, expiresAt` |
 | `departments` | `id, name` (unique, ignoring case) |
 | `leaveRequests` | `id, employeeId, type, startDate, endDate, dayPart, days, reason, status, decidedById?, decidedAt?, decisionNote, createdAt, updatedAt` |
@@ -243,7 +254,7 @@ Defined once in `shared/src/permissions.ts`. The server enforces it; the client 
 
 | Permission or rule | employee | manager | hr | admin |
 |---|---|---|---|---|
-| Own profile, leave, attendance; active directory (basic); departments; holidays | yes | yes | yes | yes |
+| Own profile and picture, leave, attendance; active directory (basic) with pictures; departments; holidays | yes | yes | yes | yes |
 | `team.view`: full records of **direct reports** | | yes | yes | yes |
 | `company.view`: full records of everyone | | | yes | yes |
 | `leave.decideTeam`: decide for direct reports | | yes | yes | yes |
@@ -267,6 +278,7 @@ Implement these once and use them in every service.
 - `canSeeFull(viewer, employee)`: it is yourself, or you have `company.view`, or you have `team.view` and it is your direct report.
 - **Hidden means 404.** If the viewer cannot see a leave request in full, every endpoint for it returns `LEAVE_REQUEST_NOT_FOUND`, the same as an unknown id. If they can see it but may not act on it, 403.
 - Active employees are visible to everybody, so refusing access to a colleague's balance is 403. Deactivated employees give 404 to viewers without `employees.manage`, except yourself.
+- A **profile picture** is visible to whoever gets the person from `GET /employees/:id`, basic or full. Use the same `findVisibleEmployee`.
 
 ### Account rules
 
@@ -344,8 +356,10 @@ First select people by scope, then redact each request for the viewer. The same 
 
 ### Persistence: one JSON file
 
+Profile pictures are the one exception; they are separate files, described below.
+
 ```json
-{ "version": 2, "employees": [], "sessions": [], "departments": [], "leaveRequests": [], "leaveAdjustments": [], "attendance": [], "holidays": [], "announcements": [], "auditLog": [] }
+{ "version": 3, "employees": [], "sessions": [], "departments": [], "leaveRequests": [], "leaveAdjustments": [], "attendance": [], "holidays": [], "announcements": [], "auditLog": [] }
 ```
 
 `JsonFileDataStore` is used by the running server, `MemoryDataStore` by API tests. Both serialize `mutate`.
@@ -359,14 +373,17 @@ First select people by scope, then redact each request for the viewer. The same 
 - A service that finds nothing to change should not call `mutate`.
 - The audit log keeps the newest 10,000 entries. Only one server process may use a data file.
 
-**Upgrade from version 1.** Version 2 adds `username` to `employees`, validated with `UsernameSchema`. In `open`, after parsing the JSON:
+**Upgrade from older versions.** Version 2 added `username` to `employees`, validated with `UsernameSchema`. Version 3 adds `avatarVersion`, validated with `IdSchema.nullable()`. In `open`, after parsing the JSON:
 
-1. `version` 1: validate with the version 1 schema, which is the current one with `version: 1` and employees without `username`. Then add the usernames, set `version` to 2 and validate the result with the current schema.
-2. Anything else: validate with the current schema, which accepts only `version` 2.
+| `version` | Validate with | Then |
+|---|---|---|
+| 1 | the version 2 schema with `version: 1` and employees without `username` | add the usernames, set `version` to 2 and continue as version 2 |
+| 2 | the current schema with `version: 2` and employees without `avatarVersion` | add `avatarVersion: null` to every employee, set `version` to 3 and validate with the current schema |
+| anything else | the current schema, which accepts only `version` 3 | |
 
-A failure in either case is an invalid file, as above. `open` itself never writes: the upgraded data is saved by the first change, such as the first login. Until then every start derives the same usernames from the same file. A server older than this version refuses a version 2 file.
+Everything else in the file is kept as it is. A failure in any case is an invalid file, as above. `open` itself never writes: the upgraded data is saved by the first change, such as the first login. Until then every start derives the same data from the same file. A server older than this version refuses a version 3 file.
 
-Derive the usernames in the order of the `employees` array, inactive ones included:
+For version 1, derive the usernames in the order of the `employees` array, inactive ones included:
 
 1. Take the part of the email before the "@", in lower case. Replace each run of characters outside `a-z`, `0-9`, `.`, `_` and `-` with one `-`, then remove leading `.`, `_` and `-`.
 2. If fewer than 2 characters remain, put `user` in front. Cut to 30 characters.
@@ -377,6 +394,28 @@ Derive the usernames in the order of the `employees` array, inactive ones includ
 | `ben@example.com`, `ben@example.org` | `ben`, `ben2` |
 | `o'brien+hr@example.com` | `o-brien-hr` |
 | `al@example.com`, `a@example.com` | `al`, `usera` |
+
+### Profile pictures: `store.avatars`
+
+The JSON file is copied and rewritten on every change, so it holds only `avatarVersion`, a new `crypto.randomUUID()` for each accepted picture. The JPEG is a file of its own and is never modified: changing a picture writes a new file under a new version.
+
+- `JsonFileDataStore` keeps them in the directory `<DATA_FILE>.avatars`, for example `data/hris.json.avatars/<avatarVersion>.jpg`. The name depends on the data file so that two data files in one directory never share pictures. The directory is created by the first `write`. No part of a path comes from a request.
+- `MemoryDataStore` keeps them in a `Map<string, Buffer>`.
+- `write` uses the routine of the data file: `<name>.tmp` with mode `0o600`, `sync`, close, rename with the same retries. If it fails, it removes the temporary file and rejects.
+
+| Step | Upload (PUT) | Removal (DELETE) |
+|---|---|---|
+| 1 | validate the body, decode, check the JPEG bytes | if the viewer has no picture, return `CurrentUser` and stop: no `mutate`, no audit entry |
+| 2 | `avatars.write(newVersion, jpeg)` | - |
+| 3 | `mutate`: `requireViewer`, remember the old version, set `avatarVersion` and `updatedAt`, add the audit entry | the same, setting `null` |
+| 4 | if step 3 failed: `avatars.remove(newVersion)` and pass on the error of step 3 | - |
+| 5 | `avatars.remove(oldVersion)`, if there was one | same |
+
+The remembered version comes from the draft, so two uploads at once each remove the picture they replaced. A failure of `remove` in step 4 or 5 is logged with `console.error` and never changes the response. The data file therefore never names a picture that was not completely written; a crash can only leave an unused file behind.
+
+**Cleanup of unused files.** `index.ts` calls `JsonFileDataStore.removeUnusedAvatars(now = new Date())` once, after `open` and before listening. It deletes files in the directory that match `<uuid>.jpg` or `<uuid>.jpg.tmp`, are not the `avatarVersion` of any employee (a `.tmp` never is), and were last modified more than one hour before `now`. The age keeps a second server started by mistake away from uploads in progress. It never touches other names, does nothing if the directory is missing or the database has no employees, and a failure is logged as a warning without stopping the start.
+
+A picture file that is missing, for example after restoring only the data file, gives 404 `AVATAR_NOT_FOUND`, and the person keeps their initials. A backup must include the directory.
 
 ---
 
@@ -391,6 +430,7 @@ The code is in `shared/src/`. Types are inferred from the schemas and share thei
 | `dates.ts` | `IsoDateSchema`, `IsoDateTimeSchema` | `addDays`, `eachDate`, `inclusiveDays`, `dayOfWeek`, `isWorkingDay`, `rangesOverlap`, `dateInTimeZone`, `timeInTimeZone`, `zonedDateTimeToIso`, `isValidTimeZone`, `isRealDate`, `checkDateRange`, `MAX_RANGE_DAYS` |
 | `permissions.ts` | `RoleSchema`, `PermissionSchema`, `ScopeSchema` | `ROLE_PERMISSIONS`, `can`, `canManageRole`, `assignableRoles`, `canHaveReports`, `recordScopesFor`, `calendarScopesFor`, `defaultCalendarScope` |
 | `auth.ts` | `LoginSchema`, `ChangePasswordSchema`, `CurrentUserSchema` | |
+| `avatar.ts` | `UpdateAvatarSchema`, `AvatarQuerySchema` | `AVATAR_SIZE`, `AVATAR_MEDIA_TYPE`, `AVATAR_MAX_BYTES`, `AVATAR_MAX_BASE64_LENGTH`, `AVATAR_SOURCE_TYPES`, `AVATAR_SOURCE_MAX_BYTES` |
 | `employees.ts` | `BasicEmployeeSchema`, `FullEmployeeSchema`, `EmployeeSchema` (union on `access`), `EmployeeStatusSchema`, `CreateEmployeeSchema`, `UpdateEmployeeSchema`, `ResetPasswordSchema`, `UpdateProfileSchema`, `EmployeeListQuerySchema`, `EmailSchema`, `UsernameSchema`, `PasswordSchema`, `PhoneSchema` | password and username length limits |
 | `departments.ts` | `DepartmentSchema`, `DepartmentInputSchema` | |
 | `leave.ts` | `LeaveRequestSchema`, `CreateLeaveRequestSchema`, `DecideLeaveRequestSchema`, `LeaveListQuerySchema`, `LeaveBalanceSchema`, `LeaveBalanceSummarySchema`, `LeaveBalanceQuerySchema`, `AdjustLeaveBalanceSchema`, `LeaveTypeSchema`, `BalanceLeaveTypeSchema`, `LeaveStatusSchema`, `DayPartSchema` | `YEARLY_ENTITLEMENT`, `MAX_BACKDATE_DAYS`, `hasBalance`, `countLeaveDays`, `leaveConflicts` |
@@ -409,7 +449,7 @@ Do not redeclare any of these in `client/` or `server/`.
 
 Paths below are relative to `/api/v1`. Rules for all endpoints:
 
-- Successful bodies are `{ "data": ... }`, except 204 (no body) and the audit log. All responses carry `Cache-Control: no-store`.
+- Successful bodies are `{ "data": ... }`, except 204 (no body), the audit log and `GET /employees/:id/avatar` (image bytes). All responses carry `Cache-Control: no-store`, except a successful one of that same endpoint (section 5.2).
 - Every endpoint needs a session except login and logout. The **Permission** column is checked before the body (section 2, order of checks); "-" means any signed-in user.
 - Beyond the errors listed, any endpoint can return 401, 403 `PASSWORD_CHANGE_REQUIRED`, 400, 413, 415 and 500 as described in sections 1 and 2.
 - Unknown body keys are rejected. Endpoints with a query schema also reject unknown, empty, repeated and invalid parameters; the others ignore the query string.
@@ -427,6 +467,18 @@ Paths below are relative to `/api/v1`. Rules for all endpoints:
 | GET `/auth/me` | | 200 `CurrentUser` | |
 | POST `/auth/change-password` | `ChangePasswordSchema` | 204 | 400 `INVALID_CURRENT_PASSWORD`, 429 |
 | PATCH `/profile` | `UpdateProfileSchema` | 200 `CurrentUser` | |
+| PUT `/profile/avatar` | `UpdateAvatarSchema` | 200 `CurrentUser` with the new `avatarVersion` | 400 `INVALID_IMAGE` |
+| DELETE `/profile/avatar` | | 200 `CurrentUser` with `avatarVersion: null`, also when there was no picture | |
+
+**Uploading a picture.** The body is `{ "image": "/9j/4AAQSkZJRg..." }`: a JPEG as plain base64, standard alphabet, padded, without a `data:` prefix or line breaks. `AVATAR_MAX_BYTES` is 73,728 bytes, which is 98,304 base64 characters, so the largest valid body fits the 100 kB (102,400 byte) limit. Checks, in order:
+
+| Problem | Error |
+|---|---|
+| body over 100 kB | 413 `PAYLOAD_TOO_LARGE` |
+| `image` missing, empty, not strict base64, or more than `AVATAR_MAX_BASE64_LENGTH` characters | 400 `VALIDATION_ERROR`, field `image` |
+| the decoded bytes do not start with `FF D8 FF`, or do not end with `FF D9` (cut off) | 400 `INVALID_IMAGE` |
+
+The server does not decode the picture, so it does not check its dimensions; the client always sends 256 by 256 and displays every picture in a box of fixed size. The type is decided by the bytes alone. Storage and order of steps: section 3, "Profile pictures".
 
 Login always starts a new session and never reuses a token sent by the client. If a valid session cookie came along, that session is deleted.
 
@@ -451,6 +503,7 @@ Login body, where `identifier` is an email address or a username, ignoring case.
       "departmentName": "Engineering",
       "managerId": "550e8400-e29b-41d4-a716-446655440002",
       "managerName": "Marco Cruz",
+      "avatarVersion": "7d9f2c1e-3b5a-4c8d-9e0f-1a2b3c4d5e6f",
       "username": "employee",
       "role": "employee",
       "status": "active",
@@ -472,6 +525,7 @@ Login body, where `identifier` is an email address or a username, ignoring case.
 |---|---|---|---|---|
 | GET `/employees` | - | `EmployeeListQuerySchema` | 200 `Employee[]` | 403 when `status` is not `active` without `employees.manage` |
 | GET `/employees/:id` | - | | 200 `Employee` | 404 |
+| GET `/employees/:id/avatar` | - | `AvatarQuerySchema` | 200 image bytes, or 304 | 404 `EMPLOYEE_NOT_FOUND`, `AVATAR_NOT_FOUND` |
 | POST `/employees` | `employees.manage` | `CreateEmployeeSchema` | 201 `FullEmployee` | account rules |
 | PATCH `/employees/:id` | `employees.manage` | `UpdateEmployeeSchema` | 200 `FullEmployee` | 404, account rules |
 | POST `/employees/:id/deactivate` | `employees.manage` | `{}` | 200 `FullEmployee` | 404, account rules |
@@ -481,6 +535,21 @@ Login body, where `identifier` is an email address or a username, ignoring case.
 - Each entry is `FullEmployee` when `canSeeFull`, otherwise `BasicEmployee`. An unprivileged viewer can never find out a colleague's username, role, phone, hire date or status.
 - `search` matches name, email or position, ignoring case, as a substring. It does not match usernames, which would reveal them. Order: name.
 - PATCH leaves omitted fields unchanged. `null` is accepted only for `departmentId` and `managerId`. `updatedAt` always changes. HR and admins may PATCH their own record, except their role.
+- `avatarVersion`, in basic and full records, is `null` without a picture. It is read-only here: PATCH and POST reject it as an unknown key. No JSON response contains image data.
+
+**Fetching a picture.** `GET /employees/:id/avatar?v=<avatarVersion>`. `v` is required, so that a URL always means the same bytes.
+
+1. A person who does not exist, or whom the viewer may not know about, gives `EMPLOYEE_NOT_FOUND`.
+2. No picture, a `v` other than the current `avatarVersion`, or a missing file gives `AVATAR_NOT_FOUND`.
+3. Otherwise the body is the JPEG with exactly these headers, besides `X-Content-Type-Options: nosniff` as everywhere:
+
+| Header | Value |
+|---|---|
+| `Content-Type` | `image/jpeg`, without a charset |
+| `Cache-Control` | `private, no-cache` |
+| `ETag` | `"<avatarVersion>"`, a strong tag in quotes |
+
+`no-cache` lets the browser keep the bytes but makes it ask before every use. Each use therefore passes the session and visibility checks again: after sign-out, for another account on the same browser, or after a deactivation, the kept copy is not shown. Do not use `max-age` or `immutable`, which would skip those checks. When `If-None-Match` has the current tag, the answer is 304 without a body; `res.send` in Express does this once the `ETag` header is set, even with `etag` disabled. Set these headers only after steps 1 and 2: errors are the usual JSON with `no-store`.
 
 ```json
 {
@@ -494,7 +563,8 @@ Login body, where `identifier` is an email address or a username, ignoring case.
       "departmentId": "550e8400-e29b-41d4-a716-446655440010",
       "departmentName": "Engineering",
       "managerId": "550e8400-e29b-41d4-a716-446655440002",
-      "managerName": "Marco Cruz"
+      "managerName": "Marco Cruz",
+      "avatarVersion": null
     }
   ]
 }
@@ -712,7 +782,7 @@ GET `/audit-log` (permission `audit.view`, query `AuditListQuerySchema`) returns
 }
 ```
 
-Every action in `AuditActionSchema` is written when it succeeds. A PATCH that changes the role writes `employee.role_changed` in addition to `employee.updated` (the latter only if other fields changed). `employee.updated` names the changed fields, such as `username`, not their values. Deactivating writes only `employee.deactivated`, whose summary gives the number of requests it cancelled. For `auth.*` the target is the actor. The target of `leave.balance_adjusted` is the employee; otherwise it is the changed record. Only successful sign-ins are recorded, without saying whether the email or the username was used.
+Every action in `AuditActionSchema` is written when it succeeds. A PATCH that changes the role writes `employee.role_changed` in addition to `employee.updated` (the latter only if other fields changed). `employee.updated` names the changed fields, such as `username`, not their values. Profile pictures use `employee.updated` too, like the phone number: `Updated Elena Garcia: profile picture` for a new one and `Updated Elena Garcia: profile picture removed`, with the person as actor and target. The entry contains neither image data nor the version. Deactivating writes only `employee.deactivated`, whose summary gives the number of requests it cancelled. For `auth.*` the target is the actor. The target of `leave.balance_adjusted` is the employee; otherwise it is the changed record. Only successful sign-ins are recorded, without saying whether the email or the username was used.
 
 ---
 
@@ -735,13 +805,13 @@ Every action in `AuditActionSchema` is written when it succeeds. A PATCH that ch
 | `/announcements` | "Announcements" | - | list; CRUD by `canManage` |
 | `/holidays` | "Holidays" | - | list by year; CRUD |
 | `/audit-log` | "Audit log" | `audit.view` | table, action filter, paging |
-| `/profile` | "My profile" (in the user area) | - | own record, phone, change password |
+| `/profile` | "My profile" (in the user area) | - | own record, profile picture, phone, change password |
 
 A page the role may not use shows `h1` "No access" and "You do not have permission to view this page." An unknown path shows `h1` "Page not found". Signed out, every path goes to `/login` and returns to the requested in-app path afterwards.
 
 ### Layout
 
-Sidebar `<nav aria-label="Main">` with links and icons; `aria-current="page"` on the active one. A "Skip to content" link comes first. Below `lg` the sidebar becomes a `Dialog` opened by the button "Open menu" and closes after navigation. The user area shows name, role label, the "My profile" link and the button "Sign out". On navigation, set `document.title` to `<h1> - HRIS` and move focus to the `h1` (`tabIndex={-1}`).
+Sidebar `<nav aria-label="Main">` with links and icons; `aria-current="page"` on the active one. A "Skip to content" link comes first. Below `lg` the sidebar becomes a `Dialog` opened by the button "Open menu" and closes after navigation. The user area shows the `Avatar` (`md`) to the left of name and role label, the "My profile" link and the button "Sign out". On navigation, set `document.title` to `<h1> - HRIS` and move focus to the `h1` (`tabIndex={-1}`).
 
 ### API layer
 
@@ -751,6 +821,8 @@ Sidebar `<nav aria-label="Main">` with links and icons; `aria-current="page"` on
 - Endpoints documented as 204 succeed only on exactly 204, and read no body. Any other 2xx, such as an empty 200, is a failure.
 - All other 2xx bodies are parsed with `envelope(schema)`, or `AuditPageSchema`.
 - Unset filters are left out of the URL.
+- `api/auth.ts` has `updateAvatar(body: UpdateAvatarDTO)` and `removeAvatar()`, both parsed with `CurrentUserSchema`; the DELETE therefore has a JSON body in its response, unlike the 204 ones.
+- Pictures are not fetched through `http.ts`: `<img>` elements load them. `avatarUrl(id, avatarVersion)` in `api/employees.ts` is the only place that builds the address, `/api/v1/employees/<id>/avatar?v=<avatarVersion>`, using the URL function of `http.ts`. A failed image load, such as a 401, only shows the initials.
 - Failures throw `ApiRequestError extends Error` with `status: number | null`, `code: ErrorCode | null` and `details: ErrorDetail[]`:
 
 | Situation | `status` | `code` | `message` |
@@ -786,6 +858,28 @@ Sidebar `<nav aria-label="Main">` with links and icons; `aria-current="page"` on
 - **Tables** scroll inside their own container (`overflow-x-auto`, focusable, labelled). Pages work from 360 px wide without horizontal page scrolling.
 - **Accessibility.** WCAG AA contrast. `ring-2 ring-ring ring-offset-2` on `:focus-visible`. Icons from `lucide-react`, always `aria-hidden="true"`; every button has text. Colour is never the only cue. Long text wraps (`[overflow-wrap:anywhere]`), message bodies keep line breaks. `prefers-reduced-motion` turns animations off. Light and dark themes: `ThemeToggle` sets the `dark` class on `<html>`; until the user chooses, the system setting applies. Never use `dangerouslySetInnerHTML`.
 - Row buttons have visible text such as "Edit" and an `aria-label` that names the record: "Edit Ben Tan".
+
+**Avatar** (`components/Avatar.tsx`), the only component that shows a person's picture:
+
+```ts
+interface AvatarProps {
+  person: Pick<Employee, 'id' | 'name' | 'avatarVersion'>;
+  size?: 'sm' | 'md' | 'lg';   // 32, 40 and 96 px; default 'sm'
+  className?: string;
+}
+```
+
+- A round box of fixed size (`shrink-0 overflow-hidden rounded-full border bg-muted text-foreground`). With an `avatarVersion` it contains `<img src={avatarUrl(...)} alt="" loading="lazy" decoding="async">` with `width`, `height` and `object-cover`; otherwise the initials.
+- If the image fires `error`, show the initials instead, until the URL changes. A new `avatarVersion` is tried again.
+- **Initials:** the first character of the first and of the last word of the name, in upper case; one word gives one character. "Elena Garcia" is "EG", "Ana Maria Cruz" is "AC", "Cher" is "C". Take characters with `Array.from`, so that surrogate pairs stay whole.
+- It is decorative: `aria-hidden="true"` on the box, and it always stands beside the visible name or, on My profile, the record. Never put it inside a button or link, so that accessible names do not change.
+
+| Place | Size | Position |
+|---|---|---|
+| Sidebar user area | `md` | left of name and role; the box and texts wrap within the sidebar |
+| Employee table | `sm` | in the "Name" cell, before the name button |
+| "Employee details" dialog | `lg` | above the details |
+| My profile, "Profile picture" | `lg` | above the buttons |
 
 Labels in `labels.ts`: roles "Admin", "HR", "Manager", "Employee"; leave types "Vacation", "Sick", "Emergency", "Unpaid"; leave statuses "Pending", "Approved", "Rejected", "Cancelled"; day parts "Full day", "Morning", "Afternoon"; employee statuses "Active", "Inactive"; attendance states "Not timed in", "Working", "Finished for today".
 
@@ -848,6 +942,34 @@ The adjustment form is on another page:
 
 **Profile.** Own record, including "Username" (read-only here), form "Phone" with "Save", and the change-password form: "Current password", "New password", "Confirm new password" (checked in the client only), button "Change password". Use the right `autocomplete` values.
 
+**Profile picture**, a `Section` "Profile picture" above "Contact":
+
+| Element | Requirement |
+|---|---|
+| Hint | "JPEG, PNG or WebP, up to 10 MB. The picture is cropped to a square and visible to all colleagues." |
+| Choose button | "Upload picture" without a picture, "Change picture" with one. The same element in both cases, so that it keeps focus. It opens the file input |
+| File input | `type="file"`, `accept` = `AVATAR_SOURCE_TYPES` joined by `,`, `aria-label="Profile picture file"`, not displayed and so not a tab stop. Clear its value after reading the file, so that the same file can be chosen again. Closing the file window without a choice changes nothing |
+| "Remove picture" | only with a picture |
+| Choosing a file | starts at once, without a further confirmation: clear earlier messages, `prepareAvatar`, PUT, `setCurrent` with the response |
+| Pending | from the choice until the response: both buttons disabled, and "Uploading picture..." in a `role="status"` element inside the section |
+| Success | page status "Profile picture updated." |
+| Failure | `Alert` inside the section, with the message of the picture error below or of the API error. The old picture stays |
+| Focus afterwards | on success and failure, back on the choose button, unless the user has moved it elsewhere |
+| Removing | `ConfirmDialog` "Remove profile picture?", description "Your initials will be shown instead.", buttons "Remove" and "Keep picture". Then DELETE, `setCurrent`, close, page status "Profile picture removed." Failures stay in the dialog. Focus goes to the `h1`, because the button is gone; after "Keep picture" it returns to the button |
+
+`setCurrent` updates the sidebar at the same time. Other people see the change when their page next loads its data.
+
+`lib/avatarImage.ts` exports `prepareAvatar(file: File): Promise<string>`, which returns the base64 for `UpdateAvatarSchema`, and `class AvatarImageError extends Error`, whose message is shown to the user. No other module touches a canvas, `Image` or object URLs, so page tests mock this one. `useSubmit` replaces the message of unknown errors, so the section must handle `AvatarImageError` itself.
+
+1. `file.type` is not in `AVATAR_SOURCE_TYPES` (such as GIF, SVG, HEIC or empty): "Choose a JPEG, PNG or WebP picture."
+2. `file.size` is over `AVATAR_SOURCE_MAX_BYTES`: "Choose a picture of at most 10 MB."
+3. Load it into an `Image` from an object URL with `decode()`, and always revoke the URL. An `Image`, unlike raw data, follows the orientation stored by phone cameras.
+4. Draw the largest centred square of it onto a canvas of `AVATAR_SIZE` by `AVATAR_SIZE`, after filling the canvas with white, because JPEG has no transparency. Use `imageSmoothingQuality = 'high'`. Smaller pictures are enlarged.
+5. `toDataURL(AVATAR_MEDIA_TYPE, quality)` with quality 0.85, then 0.7, then 0.5, until the base64 has at most `AVATAR_MAX_BASE64_LENGTH` characters. Return the part after `data:image/jpeg;base64,`.
+6. Anything that fails in steps 3 to 5, including no canvas context, a width of 0, another data URL prefix or a result that is still too long: "This picture could not be read. Choose another one."
+
+Drawing also drops the metadata of the original, such as the place where a photo was taken.
+
 ---
 
 ## 7. QA & Acceptance Criteria
@@ -856,7 +978,10 @@ The adjustment form is on another page:
 - [ ] No request returns data the viewer's role may not see, checked on raw JSON (7.1)
 - [ ] Every permission in the matrix is enforced by the server for all four roles
 - [ ] Every account can sign in with its email or its username, ignoring case, and failures do not reveal which accounts exist
-- [ ] A version 1 data file opens with all its data, and its users can sign in with their email and with the derived username
+- [ ] Version 1 and version 2 data files open with all their data; users of a version 1 file can sign in with their email and with the derived username
+- [ ] Every role can upload, change and remove their own profile picture, and nobody can change another person's
+- [ ] The new picture appears on My profile and in the sidebar without a page reload, and in the directory and details of other people when they next load them
+- [ ] A picture is served only to a signed-in viewer who may see the person, also when the browser already has a copy; no JSON response or audit entry contains image data
 - [ ] hr and admin can cancel another person's pending or approved leave in the UI, after a confirmation; other roles are never offered it
 - [ ] Invalid payloads return 400 `VALIDATION_ERROR`; every error body matches `ApiErrorSchema`
 - [ ] Changes persist across a server restart and update the UI without a page reload
@@ -869,7 +994,7 @@ Split tests into independent files; Vitest runs them in parallel. API tests use 
 
 `server/tests/authorization.test.ts`, table-driven:
 
-- Every endpoint without a cookie returns 401. Every endpoint with a permission returns 403 to each role lacking it, before validating the body.
+- Every endpoint, including the three for pictures, without a cookie returns 401. Every endpoint with a permission returns 403 to each role lacking it, before validating the body.
 - **Privilege escalation:** hr cannot edit, deactivate, reactivate or reset an admin, create one, or promote anyone (including themselves) to admin. Nobody changes their own role or deactivates themselves. A manager cannot use any employee, department, holiday, balance or correction endpoint. Two admins deactivating each other at the same time leave one active.
 - **Sessions:** deactivation and password reset end existing sessions at once. A demoted user loses rights on the next request. A changed password ends other sessions but not the current one. Expired and made-up tokens give 401.
 - No response of any endpoint contains `passwordHash`, `tokenHash` or the password sent.
@@ -886,6 +1011,11 @@ Split tests into independent files; Vitest runs them in parallel. API tests use 
 
 | File | Covers |
 |---|---|
+| `avatar.test.ts`, upload | PUT returns `CurrentUser` with a new `avatarVersion`, and GET returns the same bytes; exactly `AVATAR_MAX_BYTES` is accepted, 3 bytes more give 400 field `image`, and a body over 100 kB gives 413; missing, empty, `data:` prefix, line break, wrong padding, URL-safe alphabet, non-zero unused bits and an extra key give `VALIDATION_ERROR`; PNG, GIF, SVG text and a cut-off JPEG give `INVALID_IMAGE`; a refused upload keeps the old picture and stores nothing |
+| `avatar.test.ts`, change and remove | a change gives a new version, the old bytes leave the store and the old `v` gives 404; DELETE gives `null` and 404 afterwards; a second DELETE gives 200 and no audit entry; two parallel PUTs leave exactly one stored picture, the current one; when `mutate` fails, the new picture is removed and the old one still works |
+| `avatar.test.ts`, serving | the three headers and `nosniff`; `If-None-Match` gives 304 without a body, but 401 when signed out and 404 after the person is deactivated; HEAD; missing or invalid `v` 400; unknown person, no picture and other `v` 404 with their codes; 404s carry `no-store`; a colleague (basic) may see it; a deactivated person's picture only with `employees.manage`; `avatarVersion` in list, details and `/auth/me` |
+| `avatar.test.ts`, audit | one `employee.updated` entry per upload and removal, with the summaries of 5.8 and without the version or image data |
+| `avatarStore.test.ts` | temporary directory: write, reopen, read; file name and place; a missing file reads as `null` and can be removed; a failed write leaves no `.tmp`; `removeUnusedAvatars` deletes old unused `.jpg` and `.tmp` files, and keeps used, recent and differently named files, and all files when there are no employees; a missing directory is fine |
 | `schemas.test.ts` | shared schemas and date helpers: leap days, time zones around midnight, `zonedDateTimeToIso` across a daylight saving change, half days, `leaveConflicts`, the role matrix, `UsernameSchema` (1, 2, 30 and 31 characters, "@", spaces, leading `.`, upper case) |
 | `auth.test.ts` | login by email and by username, each in mixed case; cookie attributes, logout, throttle and `Retry-After`; same answer for unknown email, unknown username, wrong and inactive; forced password change; bootstrap admin with the default and a given username |
 | `auth.test.ts`, throttle | after 3 failures by email and 2 by username, the right password gives 401 `INVALID_CREDENTIALS` by either name, not 429; the sixth attempt with one identifier gives 429, for a known and an unknown one alike; success clears the counters of both names; another account from the same IP is not affected |
@@ -897,8 +1027,8 @@ Split tests into independent files; Vitest runs them in parallel. API tests use 
 | `attendance.test.ts` | server time only, second time-in 409, parallel time-ins create one entry, past midnight, stale entry, several entries, corrections and overlap |
 | `dashboard.test.ts`, `audit.test.ts` | per role; no secrets or reasons in the audit log; paging |
 | `http.test.ts` | one test per general error code; 415 without a content type; OPTIONS 404; HEAD; unknown route 404 signed out; logging without the query; 500 hides the message (silence `console.error`) |
-| `jsonFileDataStore.test.ts` | temporary directory; reopen keeps data; 50 parallel changes; a throwing change alters nothing; invalid file rejected and left untouched; version 1 upgrade: the examples of section 3, the length limit with a suffix, same result on a second open, file unchanged by `open` and version 2 after the first change; invalid version 1 file, version 2 file without usernames and unknown version rejected and left untouched |
-| `seed.test.ts` | seeded data passes the database schema; refuses to overwrite and to run in production |
+| `jsonFileDataStore.test.ts` | temporary directory; reopen keeps data; 50 parallel changes; a throwing change alters nothing; invalid file rejected and left untouched; version 1 upgrade: the examples of section 3, the length limit with a suffix, same result on a second open, file unchanged by `open` and version 3 after the first change; version 2 upgrade: everything kept, `avatarVersion: null` for each employee, inactive ones included, file unchanged by `open` and version 3 after the first change; invalid version 1 or 2 file, version 2 file without usernames, version 3 file without `avatarVersion` or with one that is not a UUID, and unknown version (4) rejected and left untouched |
+| `seed.test.ts` | seeded data passes the database schema; refuses to overwrite and to run in production; `--force` removes the old pictures from the store |
 
 ### 7.3 Client
 
@@ -912,6 +1042,9 @@ One file per page plus `http.test.ts` (every row of the failure table, the empty
 - Leave, "All requests": the tab exists for hr and admin only; for manager and employee `?tab=all` shows My requests and sends no `scope=company` request. Filters request the right URL. The viewer's own requests are left out. Only rows with `canCancel` have the button. "Keep request" sends nothing; "Cancel request" sends one POST, reloads with the same filters and shows "Leave request cancelled."; a 409 stays inside the dialog. Morning and afternoon requests of one person on one date have different button names.
 - Sign in: an email and a username are both sent as `identifier`; empty fields send nothing; the field has `autocomplete="username"`.
 - Employees: create sends `username`; an edit that changes only the username sends only that; `USERNAME_TAKEN` keeps the dialog open with its values; details show "Username" for a full record and not for a basic one. My profile shows the own username.
+- Avatar: initials for one, two and three words; with a version, the exact `src` and an empty `alt`; `fireEvent.error` shows the initials, and a new version tries the image again. In the directory and the details dialog, people with and without a picture; the name button keeps its name.
+- Profile picture (mock `@/lib/avatarImage`, keeping the real `AvatarImageError`): "Upload picture" or "Change picture", and "Remove picture" only with a picture; choosing a file sends one PUT with the mocked base64, shows the status text and changes the image on the page and in the sidebar; both buttons are disabled while pending; an `AvatarImageError` shows its message and sends nothing; `INVALID_IMAGE` shows its message and keeps the old picture; "Keep picture" sends nothing; "Remove" sends one DELETE, shows the initials and moves focus to the `h1`; a failed DELETE stays in the dialog. `user.upload` skips files that `accept` excludes, so use `fireEvent.change` for those.
+- `avatarImage.test.ts`: the messages for a wrong type and a file that is too large, before anything is decoded. With stubs for `Image`, object URLs and the canvas: the centred crop of a landscape and a portrait picture, the lower quality steps, the message for an unreadable file, and the URL revoked on success and failure.
 - Time card: each state, stale notice, 409 reloads.
 - Dialogs: name and description, Escape cancels, locked while pending, failure stays inside, focus returns. Opening one logs no `console.error` or `console.warn`.
 
@@ -920,9 +1053,9 @@ One file per page plus `http.test.ts` (every row of the failure table, the empty
 - While a dialog is open, the page behind is `aria-hidden`: query inside the dialog, or pass `{ hidden: true }`. `queryByRole('alert')` returning `null` proves nothing about the page then.
 - Radix sets `pointer-events: none` on `body`, so `user.click` on the page behind throws. Simulate an overlay click with `fireEvent.pointerDown(document.body)`, after one timer tick.
 - Radix moves focus in a timer; use `waitFor`. Use exact button names, within the dialog.
-- jsdom applies no Tailwind styles and has no `matchMedia`.
+- jsdom applies no Tailwind styles and has no `matchMedia`. It has no canvas, does not load images and has no `URL.createObjectURL`.
 
-**Manual check in a browser**, against the production build: 360 px and desktop widths without page scrolling, keyboard only, reduced motion, contrast, and the calendar as each of the four demo users.
+**Manual check in a browser**, against the production build: 360 px and desktop widths without page scrolling, keyboard only, reduced motion, contrast, and the calendar as each of the four demo users. Also upload a landscape JPEG, a phone photo taken upright, a transparent PNG and a WebP, and a text file renamed to `.jpg`; check the avatars in both themes; then sign out, sign in as another user in the same browser, and check in the network panel that every picture request goes to the server (200 or 304).
 
 ### 7.4 Verification commands
 
@@ -942,10 +1075,10 @@ npm run build
 ### 7.5 Smoke test of the built application
 
 1. In `server/`, run `npm run build`, set `DATA_FILE` to a temporary path, then `npm run seed` and `npm start`. This proves that `@app/shared` and `zod` resolve under plain Node.
-2. Sign in with an email, sign out, sign in with the username, time in, stop the server, start it again with the same `DATA_FILE`: the session and the entry are still there.
+2. Sign in with an email, sign out, sign in with the username, time in, upload a picture, stop the server, start it again with the same `DATA_FILE`: the session, the entry and the picture are still there.
 3. In `client/`, run `npm start` and sign in through `http://localhost:4180`. Check that `http://localhost:4180/api/v1/auth/me` works with the cookie through the proxy.
 4. Stop both, then run `npm run dev` in both and load `http://localhost:5180/login` in a browser. The page must render, which proves that `fs.allow` and the alias are right. `/@fs/<absolute path>/server/data/hris.json` must give 403.
-5. Stop every process and delete the temporary file.
+5. Stop every process and delete the temporary file and its `.avatars` directory.
 
 ---
 
@@ -1490,7 +1623,7 @@ Server environment variables, read from the process environment (no `.env` loade
 |---|---|---|
 | `PORT` | `4100` | integer 1 to 65535 |
 | `HOST` | `127.0.0.1` | non-empty |
-| `DATA_FILE` | `data/hris.json` | non-empty; resolved against `process.cwd()`, which npm scripts set to `server/` |
+| `DATA_FILE` | `data/hris.json` | non-empty; resolved against `process.cwd()`, which npm scripts set to `server/`. Profile pictures are in `<DATA_FILE>.avatars` beside it |
 | `COMPANY_TIMEZONE` | the server's own zone | IANA name accepted by `isValidTimeZone` |
 | `SESSION_TTL_HOURS` | `12` | integer 1 to 168 |
 | `COOKIE_SECURE` | `false` | `true` or `false`; must be `true` behind HTTPS. Log a warning when `NODE_ENV=production` and it is `false` |
@@ -1508,6 +1641,8 @@ On start, if there is **no active admin** and the bootstrap variables are set, c
 ### Demo data
 
 `npm run build`, then `npm run seed` in `server/`, with the server stopped. It never runs by itself. It refuses with exit code 1 when `NODE_ENV=production`, always, and when the data file already has employees, unless called as `npm run seed -- --force`, which replaces everything. It prints the logins, each with username and email, and the password.
+
+Demo accounts have no pictures (`avatarVersion: null`). With `--force`, `seedDatabase` remembers the `avatarVersion`s it replaces inside its `mutate` and, once that has succeeded, removes each from `store.avatars`; a failure there is logged and does not fail the seed.
 
 Sign in with the username or the email. All demo passwords are `DemoPass123!`, with `mustChangePassword: false`.
 
