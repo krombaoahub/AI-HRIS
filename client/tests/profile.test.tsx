@@ -5,6 +5,18 @@ import { currentUser, employee } from './helpers/fixtures';
 import { renderApp } from './helpers/render';
 
 describe('profile', () => {
+  it('shows the own username, read-only', async () => {
+    mockApi({
+      'GET /auth/me': ok(
+        currentUser('employee', { user: employee('employee', { username: 'elena.g' }) }),
+      ),
+    });
+    renderApp('/profile');
+    expect(await screen.findByText('Username')).toBeInTheDocument();
+    expect(screen.getByText('elena.g')).toBeInTheDocument();
+    expect(screen.queryByLabelText('Username')).not.toBeInTheDocument();
+  });
+
   it('saves only the phone number', async () => {
     const api = mockApi({
       'GET /auth/me': ok(currentUser('employee')),

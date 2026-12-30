@@ -4,6 +4,7 @@ export function formValues(employee: FullEmployee | null) {
   return {
     name: employee?.name ?? '',
     email: employee?.email ?? '',
+    username: employee?.username ?? '',
     role: employee?.role ?? 'employee',
     position: employee?.position ?? '',
     departmentId: employee?.departmentId ?? '',

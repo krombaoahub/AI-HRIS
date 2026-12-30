@@ -282,6 +282,22 @@ describe('all requests', () => {
     expect(screen.getAllByRole('button', { name: /^Cancel request/ })).toHaveLength(1);
   });
 
+  it('names the two half days of one date differently', async () => {
+    const half = { startDate: '2027-01-04', endDate: '2027-01-04', days: 0.5, canCancel: true };
+    mockApi({
+      'GET /auth/me': ok(currentUser('hr')),
+      'GET /leave-requests': ok([
+        leaveRequest({ ...half, dayPart: 'am' }),
+        leaveRequest({ ...half, id: uuid(101), dayPart: 'pm' }),
+      ]),
+    });
+    renderApp('/leave?tab=all');
+    expect(
+      await screen.findByRole('button', { name: `${CANCEL_BEN}, Morning` }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: `${CANCEL_BEN}, Afternoon` })).toBeInTheDocument();
+  });
+
   it('sends nothing when the request is kept', async () => {
     const api = everyone();
     const user = renderApp('/leave?tab=all');

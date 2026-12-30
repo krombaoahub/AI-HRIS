@@ -45,7 +45,7 @@ describe('employees', () => {
     await user.click(await screen.findByRole('button', { name: 'Ben Tan' }));
     const dialog = screen.getByRole('dialog', { name: 'Employee details' });
     expect(within(dialog).getByText('QA Engineer')).toBeInTheDocument();
-    ['Role', 'Phone', 'Hire date', 'Status', 'Adjust balance'].forEach((term) =>
+    ['Username', 'Role', 'Phone', 'Hire date', 'Status', 'Adjust balance'].forEach((term) =>
       expect(within(dialog).queryByText(term)).not.toBeInTheDocument(),
     );
     expect(screen.queryByLabelText('Status')).not.toBeInTheDocument();
@@ -86,6 +86,79 @@ describe('employees', () => {
     await user.click(within(dialog).getByRole('button', { name: 'Save' }));
     expect(await screen.findByText('Employee updated.')).toBeInTheDocument();
     expect(api.sent(`PATCH /employees/${elena.id}`)[0].body).toEqual({ position: 'Lead' });
+  });
+
+  it('sends the username when adding an employee', async () => {
+    const api = mockApi({
+      'GET /auth/me': ok(currentUser('hr')),
+      'GET /departments': ok([ENGINEERING]),
+      'GET /employees': ok([elena]),
+      'POST /employees': ok(elena, 201),
+    });
+    const user = renderApp('/employees');
+    await user.click(await screen.findByRole('button', { name: 'Add employee' }));
+    const dialog = screen.getByRole('dialog', { name: 'Add employee' });
+    const username = within(dialog).getByLabelText('Username');
+    expect(username).toHaveAttribute('type', 'text');
+    expect(username).toHaveAttribute('autocomplete', 'off');
+    expect(username).toHaveAttribute('autocapitalize', 'none');
+    expect(username).toHaveAttribute('spellcheck', 'false');
+    await user.type(within(dialog).getByLabelText('Name'), 'Nina Park');
+    await user.type(within(dialog).getByLabelText('Email'), 'nina@example.com');
+    await user.type(within(dialog).getByLabelText('Position'), 'Designer');
+    await user.type(within(dialog).getByLabelText('Hire date'), '2027-01-04');
+    await user.type(within(dialog).getByLabelText('Temporary password'), 'Welcome-2027');
+    await user.click(within(dialog).getByRole('button', { name: 'Save' }));
+    expect(username).toHaveAttribute('aria-invalid', 'true');
+    expect(within(dialog).getByText('Username is required')).toBeInTheDocument();
+    expect(api.sent('POST /employees')).toHaveLength(0);
+
+    await user.type(username, 'Nina');
+    await user.click(within(dialog).getByRole('button', { name: 'Save' }));
+    expect(await screen.findByText('Employee added.')).toBeInTheDocument();
+    expect(api.sent('POST /employees')[0].body).toMatchObject({ username: 'nina' });
+  });
+
+  it('sends only the username when only it changes', async () => {
+    const { api, user } = asHr();
+    await user.click(await screen.findByRole('button', { name: 'Edit Elena Garcia' }));
+    const dialog = screen.getByRole('dialog', { name: 'Edit employee' });
+    const username = within(dialog).getByLabelText('Username');
+    expect(username).toHaveValue('employee');
+    await user.clear(username);
+    await user.type(username, 'elena.g');
+    await user.click(within(dialog).getByRole('button', { name: 'Save' }));
+    expect(await screen.findByText('Employee updated.')).toBeInTheDocument();
+    expect(api.sent(`PATCH /employees/${elena.id}`)[0].body).toEqual({ username: 'elena.g' });
+  });
+
+  it('keeps the dialog and its values when the username is taken', async () => {
+    mockApi({
+      'GET /auth/me': ok(currentUser('hr')),
+      'GET /departments': ok([ENGINEERING]),
+      'GET /employees': ok([elena]),
+      [`PATCH /employees/${elena.id}`]: failure('USERNAME_TAKEN'),
+    });
+    const user = renderApp('/employees');
+    await user.click(await screen.findByRole('button', { name: 'Edit Elena Garcia' }));
+    const dialog = screen.getByRole('dialog', { name: 'Edit employee' });
+    const username = within(dialog).getByLabelText('Username');
+    await user.clear(username);
+    await user.type(username, 'ben');
+    await user.click(within(dialog).getByRole('button', { name: 'Save' }));
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent(
+      'Another employee already uses this username',
+    );
+    expect(dialog).toBeInTheDocument();
+    expect(username).toHaveValue('ben');
+  });
+
+  it('shows the username of a full record', async () => {
+    const { user } = asHr();
+    await user.click(await screen.findByRole('button', { name: 'Elena Garcia' }));
+    const dialog = screen.getByRole('dialog', { name: 'Employee details' });
+    expect(within(dialog).getByText('Username')).toBeInTheDocument();
+    expect(within(dialog).getByText('employee')).toBeInTheDocument();
   });
 
   it('resets a password', async () => {

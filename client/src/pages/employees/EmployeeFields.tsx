@@ -12,6 +12,7 @@ import type { EmployeeValues } from './employeeForm';
 const TEXT_FIELDS = [
   ['name', 'Name', 'text'],
   ['email', 'Email', 'email'],
+  ['username', 'Username', 'text'],
   ['position', 'Position', 'text'],
   ['hireDate', 'Hire date', 'date'],
   ['phone', 'Phone', 'tel'],
@@ -54,6 +55,8 @@ export function EmployeeFields({
               {...props}
               type={type}
               autoComplete="off"
+              autoCapitalize={name === 'username' ? 'none' : undefined}
+              spellCheck={name === 'username' ? false : undefined}
               value={values[name]}
               onChange={(e) => set(name, e.target.value)}
             />

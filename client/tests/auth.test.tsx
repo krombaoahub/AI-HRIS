@@ -1,3 +1,4 @@
+import { ERROR_MESSAGES } from '@app/shared';
 import { screen } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import { failure, mockApi, noContent, ok } from './helpers/api';
@@ -16,12 +17,35 @@ describe('sign-in and sessions', () => {
     const user = renderApp('/holidays');
     await h1('Sign in');
     expect(screen.queryByText(/session has ended/i)).not.toBeInTheDocument();
-    await user.type(screen.getByLabelText('Email'), 'Employee@Example.com');
+    await user.type(screen.getByLabelText('Email or username'), 'Employee@Example.com');
     await user.type(screen.getByLabelText('Password'), 'DemoPass123!');
     await user.click(screen.getByRole('button', { name: 'Sign in' }));
     await h1('Holidays');
     expect(api.sent('POST /auth/login')[0].body).toEqual({
-      email: 'employee@example.com',
+      identifier: 'employee@example.com',
+      password: 'DemoPass123!',
+    });
+  });
+
+  it('sends a username as the identifier', async () => {
+    const api = mockApi({
+      'GET /auth/me': failure('UNAUTHENTICATED'),
+      'POST /auth/login': ok(currentUser('employee')),
+      'GET /holidays': ok([]),
+    });
+    const user = renderApp('/holidays');
+    await h1('Sign in');
+    const identifier = screen.getByLabelText('Email or username');
+    expect(identifier).toHaveAttribute('type', 'text');
+    expect(identifier).toHaveAttribute('autocomplete', 'username');
+    expect(identifier).toHaveAttribute('autocapitalize', 'none');
+    expect(identifier).toHaveAttribute('spellcheck', 'false');
+    await user.type(identifier, ' Employee ');
+    await user.type(screen.getByLabelText('Password'), 'DemoPass123!');
+    await user.click(screen.getByRole('button', { name: 'Sign in' }));
+    await h1('Holidays');
+    expect(api.sent('POST /auth/login')[0].body).toEqual({
+      identifier: 'employee',
       password: 'DemoPass123!',
     });
   });
@@ -34,15 +58,34 @@ describe('sign-in and sessions', () => {
     const user = renderApp('/login');
     await h1('Sign in');
     await user.click(screen.getByRole('button', { name: 'Sign in' }));
-    expect(screen.getByLabelText('Email')).toHaveAttribute('aria-invalid', 'true');
+    expect(screen.getByLabelText('Email or username')).toHaveAttribute('aria-invalid', 'true');
+    expect(screen.getByText('Email or username is required')).toBeInTheDocument();
     expect(screen.getByText('Password is required')).toBeInTheDocument();
     expect(api.sent('POST /auth/login')).toHaveLength(0);
 
-    await user.type(screen.getByLabelText('Email'), 'a@example.com');
+    await user.type(screen.getByLabelText('Email or username'), 'a@example.com');
     await user.type(screen.getByLabelText('Password'), 'wrong');
     await user.click(screen.getByRole('button', { name: 'Sign in' }));
-    expect(await screen.findByRole('alert')).toHaveTextContent('Email or password is incorrect');
-    expect(screen.getByLabelText('Email')).toHaveValue('a@example.com');
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Email, username or password is incorrect',
+    );
+    expect(screen.getByLabelText('Email or username')).toHaveValue('a@example.com');
+    expect(screen.getByLabelText('Password')).toHaveValue('wrong');
+  });
+
+  it('shows the throttle message and keeps the values', async () => {
+    mockApi({
+      'GET /auth/me': failure('UNAUTHENTICATED'),
+      'POST /auth/login': failure('TOO_MANY_ATTEMPTS'),
+    });
+    const user = renderApp('/login');
+    await h1('Sign in');
+    await user.type(screen.getByLabelText('Email or username'), 'employee');
+    await user.type(screen.getByLabelText('Password'), 'wrong');
+    await user.click(screen.getByRole('button', { name: 'Sign in' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(ERROR_MESSAGES.TOO_MANY_ATTEMPTS);
+    expect(screen.getByLabelText('Email or username')).toHaveValue('employee');
+    expect(screen.getByLabelText('Password')).toHaveValue('wrong');
   });
 
   it('does not treat an unreachable API as signed out', async () => {
