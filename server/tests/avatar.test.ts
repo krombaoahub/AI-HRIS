@@ -309,6 +309,18 @@ describe('serving', () => {
     await check(urlOf('employee', version), 'AVATAR_NOT_FOUND');
   });
 
+  it('hides the picture of a person the employee cannot see', async () => {
+    const world = await createWorld();
+    for (const who of ['sam', 'sofia'] as const) {
+      const version = await uploaded(world, who);
+      const reply = await world.call('employee', 'get', urlOf(who, version));
+      expect([who, reply.status, reply.body.code]).toEqual([who, 404, 'EMPLOYEE_NOT_FOUND']);
+      // sofia manages colin, and sam is in the department of priya.
+      const viewer = who === 'sofia' ? 'colin' : 'priya';
+      expect((await fetchPicture(world, viewer, urlOf(who, version))).status).toBe(200);
+    }
+  });
+
   it('shows a deactivated person only to account managers', async () => {
     const world = await createWorld();
     const version = await uploaded(world, 'ben');
