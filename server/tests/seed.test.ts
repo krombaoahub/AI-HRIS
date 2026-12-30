@@ -1,3 +1,4 @@
+import { managerRule, PositionsSchema } from '@app/shared';
 import { describe, expect, it, vi } from 'vitest';
 import { createApp } from '../src/app';
 import { DatabaseSchema, emptyDatabase } from '../src/repositories/dataStore';
@@ -53,6 +54,22 @@ describe('seed', () => {
     expect(db.attendance).toHaveLength(21);
   });
 
+  it('puts every position in its department and follows the managers', async () => {
+    const db = (await seeded('2026-12-29T02:00:00.000Z')).read();
+    for (const employee of db.employees) {
+      const department = db.departments.find((item) => item.id === employee.departmentId);
+      expect(department?.positions).toContain(employee.position);
+      const rule = managerRule(employee, db.employees);
+      if (employee.status === 'active' && rule.kind === 'fixed') {
+        expect([employee.name, employee.managerId]).toEqual([employee.name, rule.managerId]);
+      }
+    }
+    for (const { positions } of db.departments) {
+      expect(() => PositionsSchema.parse(positions)).not.toThrow();
+      expect(positions).toEqual([...positions].sort());
+    }
+  });
+
   it('logs in and shows the calendar differences', async () => {
     const at = '2026-12-29T02:00:00.000Z';
     const app = createApp({
@@ -81,9 +98,12 @@ describe('seed', () => {
     expect(elena).not.toContain('Family visit');
     expect(elena).not.toContain('Medical check-up');
     const marco = await calendarOf('manager@example.com');
-    for (const reason of ['Family visit', 'Family trip', 'Medical check-up']) {
+    for (const reason of ['Family visit', 'Family trip']) {
       expect(marco).toContain(reason);
     }
+    // Priya is in Sales, so Sofia manages her.
+    expect(marco).not.toContain('Medical check-up');
+    expect(await calendarOf('sofia@example.com')).toContain('Medical check-up');
   });
 
   it('gives nobody a picture, and --force removes the old ones from the store', async () => {

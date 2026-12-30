@@ -52,7 +52,9 @@ const SessionRecordSchema = z
   })
   .strict();
 
-const DepartmentRecordSchema = z.object({ id, name: z.string() }).strict();
+const DepartmentRecordSchema = z
+  .object({ id, name: z.string(), positions: z.array(z.string()) })
+  .strict();
 
 const LeaveRequestRecordSchema = z
   .object({
@@ -130,7 +132,7 @@ const AuditRecordSchema = z
 
 export const DatabaseSchema = z
   .object({
-    version: z.literal(3),
+    version: z.literal(4),
     employees: z.array(EmployeeRecordSchema),
     sessions: z.array(SessionRecordSchema),
     departments: z.array(DepartmentRecordSchema),
@@ -145,14 +147,20 @@ export const DatabaseSchema = z
 
 /* Older formats, read only to upgrade them. */
 
+/** Before department positions. */
+export const DatabaseV3Schema = DatabaseSchema.extend({
+  version: z.literal(3),
+  departments: z.array(DepartmentRecordSchema.omit({ positions: true })),
+});
+
 /** Before profile pictures. */
-export const DatabaseV2Schema = DatabaseSchema.extend({
+export const DatabaseV2Schema = DatabaseV3Schema.extend({
   version: z.literal(2),
   employees: z.array(EmployeeRecordSchema.omit({ avatarVersion: true })),
 });
 
 /** Before usernames. */
-export const DatabaseV1Schema = DatabaseSchema.extend({
+export const DatabaseV1Schema = DatabaseV3Schema.extend({
   version: z.literal(1),
   employees: z.array(EmployeeRecordSchema.omit({ avatarVersion: true, username: true })),
 });
@@ -160,6 +168,7 @@ export const DatabaseV1Schema = DatabaseSchema.extend({
 export type Database = z.infer<typeof DatabaseSchema>;
 export type DatabaseV1 = z.infer<typeof DatabaseV1Schema>;
 export type DatabaseV2 = z.infer<typeof DatabaseV2Schema>;
+export type DatabaseV3 = z.infer<typeof DatabaseV3Schema>;
 export type EmployeeRecord = z.infer<typeof EmployeeRecordSchema>;
 export type SessionRecord = z.infer<typeof SessionRecordSchema>;
 export type DepartmentRecord = z.infer<typeof DepartmentRecordSchema>;
@@ -180,7 +189,7 @@ export interface DataStore {
 
 export function emptyDatabase(): Database {
   return {
-    version: 3,
+    version: 4,
     employees: [],
     sessions: [],
     departments: [],

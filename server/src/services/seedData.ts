@@ -35,7 +35,7 @@ const PEOPLE: Person[] = [
   ['manager', 'Marco Cruz', 'manager', 'Engineering', 'admin', 'Engineering Manager'],
   ['employee', 'Elena Garcia', 'employee', 'Engineering', 'manager', 'Software Engineer'],
   ['ben', 'Ben Tan', 'employee', 'Engineering', 'manager', 'QA Engineer'],
-  ['priya', 'Priya Shah', 'employee', 'Sales', 'manager', 'Solutions Engineer'],
+  ['priya', 'Priya Shah', 'employee', 'Sales', 'sofia', 'Solutions Engineer'],
   ['sofia', 'Sofia Lim', 'manager', 'Sales', 'admin', 'Sales Manager'],
   ['sam', 'Sam Ortiz', 'employee', 'Sales', 'sofia', 'Account Executive'],
   ['former', 'Felix Former', 'employee', 'Sales', 'sofia', 'Account Executive'],
@@ -48,6 +48,22 @@ const PEOPLE: Person[] = [
   manager: manager === null ? null : `${manager}@example.com`,
   position: position as string,
 }));
+
+/** Sorted; some are held by nobody, so that there is something to choose. */
+const DEPARTMENTS: [string, string[]][] = [
+  [
+    'Engineering',
+    [
+      'DevOps Engineer',
+      'Engineering Manager',
+      'Product Designer',
+      'QA Engineer',
+      'Software Engineer',
+    ],
+  ],
+  ['People Operations', ['HR Specialist', 'HRIS Administrator', 'Recruiter']],
+  ['Sales', ['Account Executive', 'Sales Manager', 'Sales Representative', 'Solutions Engineer']],
+];
 
 export const SEED_ACCOUNTS = PEOPLE.map(({ username, email }) => ({ username, email }));
 
@@ -70,9 +86,10 @@ export function buildSeedDatabase(
   );
   const holidays = new Set(db.holidays.map((item) => item.date));
 
-  db.departments = ['Engineering', 'People Operations', 'Sales'].map((name) => ({
+  db.departments = DEPARTMENTS.map(([name, positions]) => ({
     id: randomUUID(),
     name,
+    positions: [...positions],
   }));
   const departmentId = (name: string): string =>
     db.departments.find((item) => item.name === name)?.id ?? '';

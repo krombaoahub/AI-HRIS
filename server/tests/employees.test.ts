@@ -181,3 +181,80 @@ describe('employees', () => {
     expect(audit[1].summary).toBe('Updated Ben Tan: phone');
   });
 });
+
+describe('positions', () => {
+  /** Sales gets a position that Engineering lacks, and the other way round. */
+  async function setup(): Promise<World> {
+    const world = await createWorld();
+    await world.store.mutate((draft) => {
+      draft.departments.find((item) => item.id === ENGINEERING)!.positions.push('Tester');
+      draft.departments.find((item) => item.id === SALES)!.positions.push('Seller');
+    });
+    return world;
+  }
+  const create = (world: World, values: object) =>
+    world.call('admin', 'post', '/employees', { ...input, ...values });
+
+  it('must be one of the department on create', async () => {
+    const world = await setup();
+    for (const position of ['Seller', 'analyst', 'Unlisted']) {
+      const reply = await create(world, { position });
+      expect([position, reply.status, reply.body.code]).toEqual([position, 409, 'INVALID_POSITION']);
+    }
+    const trimmed = await create(world, { position: ' Tester ' });
+    expect(trimmed.body.data).toMatchObject({ position: 'Tester' });
+  });
+
+  it('must fit after a change of the position, the department or both', async () => {
+    const world = await setup();
+    const code = async (body: object) => (await patch(world, IDS.ben, body)).body.code;
+    expect(await code({ position: 'Seller' })).toBe('INVALID_POSITION');
+    expect(await code({ position: 'staff' })).toBe('INVALID_POSITION');
+    expect((await patch(world, IDS.ben, { position: 'Tester' })).status).toBe(200);
+    // Sales has no Tester.
+    expect(await code({ departmentId: SALES })).toBe('INVALID_POSITION');
+    const moved = await patch(world, IDS.ben, { departmentId: SALES, position: 'Seller' });
+    expect(moved.body.data).toMatchObject({ departmentId: SALES, position: 'Seller' });
+    expect(await code({ departmentId: UNKNOWN_ID, position: 'x' })).toBe('DEPARTMENT_NOT_FOUND');
+  });
+
+  it('needs a department in every request that names one', async () => {
+    const world = await setup();
+    const replies = [
+      await create(world, { departmentId: null }),
+      await create(world, { departmentId: '' }),
+      await create(world, { departmentId: undefined }),
+      await patch(world, IDS.ben, { departmentId: null }),
+      await patch(world, IDS.ben, { departmentId: '' }),
+    ];
+    for (const reply of replies) {
+      expect([reply.status, reply.body.code]).toEqual([400, 'VALIDATION_ERROR']);
+      expect(reply.body.details).toContainEqual({
+        field: 'departmentId',
+        message: 'Department is required',
+      });
+    }
+  });
+
+  it('cannot be changed without a department', async () => {
+    const world = await setup();
+    const reply = await patch(world, IDS.hr, { position: 'Staff Lead' });
+    expect([reply.status, reply.body.code]).toEqual([409, 'DEPARTMENT_REQUIRED']);
+    expect((await patch(world, IDS.hr, { departmentId: ENGINEERING })).status).toBe(200);
+  });
+
+  it('leaves older records editable while position and department stay', async () => {
+    const world = await setup();
+    await world.store.mutate((draft) => {
+      draft.employees.find((item) => item.id === IDS.ben)!.position = 'Old Title';
+      draft.employees.find((item) => item.id === IDS.hr)!.position = 'Old Title';
+    });
+    expect((await patch(world, IDS.ben, { phone: '1' })).status).toBe(200);
+    expect((await patch(world, IDS.hr, { phone: '1' })).status).toBe(200);
+    const same = await patch(world, IDS.ben, { position: 'Old Title', departmentId: ENGINEERING });
+    expect(same.status).toBe(200);
+    expect((await patch(world, IDS.hr, { position: 'Old Title' })).status).toBe(200);
+    await world.call('hr', 'post', `/employees/${IDS.ben}/deactivate`);
+    expect((await world.call('hr', 'post', `/employees/${IDS.ben}/reactivate`)).status).toBe(200);
+  });
+});
