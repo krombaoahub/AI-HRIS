@@ -20,6 +20,13 @@ export function AppDialog({
   const block = (event: Event) => {
     if (pending) event.preventDefault();
   };
+  const handleEscape = (event: KeyboardEvent) => {
+    // The first Escape closes an open list inside the dialog, not the dialog.
+    const inOpenList =
+      event.target instanceof Element &&
+      event.target.matches('[role="combobox"][aria-expanded="true"]');
+    if (pending || inOpenList) event.preventDefault();
+  };
   return (
     <Dialog
       open
@@ -30,7 +37,7 @@ export function AppDialog({
       <DialogContent
         closeDisabled={pending}
         onCloseAutoFocus={returnFocus}
-        onEscapeKeyDown={block}
+        onEscapeKeyDown={handleEscape}
         onInteractOutside={block}
       >
         <div className="space-y-1.5 pr-8">

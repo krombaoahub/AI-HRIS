@@ -2,6 +2,7 @@ import { canHaveReports, type Department, type FullEmployee, type Role } from '@
 import { listEmployees } from '@/api/employees';
 import { Field } from '@/components/Field';
 import { LoadError } from '@/components/LoadError';
+import { SubtitleSelect } from '@/components/SubtitleSelect';
 import { Input } from '@/components/ui/input';
 import { NativeSelect } from '@/components/ui/native-select';
 import type { FieldErrors } from '@/hooks/useForm';
@@ -99,19 +100,20 @@ export function EmployeeFields({
       </Field>
       <Field label="Manager" error={errors.managerId}>
         {(props) => (
-          <NativeSelect
+          <SubtitleSelect
             {...props}
             value={values.managerId}
-            onChange={(e) => set('managerId', e.target.value)}
-          >
-            <option value="">None</option>
-            {current && <option value={current.id}>{current.name}</option>}
-            {managers.map((person) => (
-              <option key={person.id} value={person.id}>
-                {person.name}
-              </option>
-            ))}
-          </NativeSelect>
+            onChange={(id) => set('managerId', id)}
+            options={[
+              { value: '', label: 'None' },
+              ...(current ? [{ value: current.id, label: current.name }] : []),
+              ...managers.map((person) => ({
+                value: person.id,
+                label: person.name,
+                subtitle: [person.position, person.departmentName].filter(Boolean).join(' · '),
+              })),
+            ]}
+          />
         )}
       </Field>
       {!employee && (

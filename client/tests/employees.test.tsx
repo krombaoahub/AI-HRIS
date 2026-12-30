@@ -120,6 +120,71 @@ describe('employees', () => {
     expect(api.sent('POST /employees')[0].body).toMatchObject({ username: 'nina' });
   });
 
+  it('shows position and department under each manager', async () => {
+    const lead = employee('manager', { position: 'Engineering Manager' });
+    const unassigned = { ...hana, position: 'HR Lead', departmentId: null, departmentName: null };
+    const api = mockApi({
+      'GET /auth/me': ok(currentUser('hr')),
+      'GET /departments': ok([ENGINEERING]),
+      'GET /employees': ok([elena, unassigned, lead]),
+      [`PATCH /employees/${elena.id}`]: ok(elena),
+    });
+    const user = renderApp('/employees');
+    await user.click(await screen.findByRole('button', { name: 'Edit Elena Garcia' }));
+    const dialog = screen.getByRole('dialog', { name: 'Edit employee' });
+    const manager = within(dialog).getByRole('combobox', { name: 'Manager' });
+    expect(manager).toHaveTextContent('None');
+    await user.click(manager);
+    await within(dialog).findByRole('option', { name: /Marco Cruz/ });
+    const list = within(dialog).getByRole('listbox', { name: 'Manager' });
+    expect(within(list).getAllByRole('option').map((option) => option.textContent?.trim())).toEqual([
+      'None',
+      'Hana Reyes HR Lead',
+      'Marco Cruz Engineering Manager · Engineering',
+    ]);
+
+    await user.click(within(list).getByRole('option', { name: /Marco Cruz/ }));
+    expect(list).not.toBeInTheDocument();
+    expect(manager).toHaveTextContent('Marco Cruz');
+    expect(manager).toHaveFocus();
+    await user.click(within(dialog).getByRole('button', { name: 'Save' }));
+    expect(await screen.findByText('Employee updated.')).toBeInTheDocument();
+    expect(api.sent(`PATCH /employees/${elena.id}`)[0].body).toEqual({ managerId: lead.id });
+  });
+
+  it('chooses a manager with the keyboard, and Escape closes only the list', async () => {
+    mockApi({
+      'GET /auth/me': ok(currentUser('hr')),
+      'GET /departments': ok([ENGINEERING]),
+      'GET /employees': ok([hana, employee('manager')]),
+    });
+    const user = renderApp('/employees');
+    await user.click(await screen.findByRole('button', { name: 'Add employee' }));
+    const dialog = screen.getByRole('dialog', { name: 'Add employee' });
+    const manager = within(dialog).getByRole('combobox', { name: 'Manager' });
+    const active = () =>
+      document.getElementById(manager.getAttribute('aria-activedescendant') ?? '');
+    manager.focus();
+    await user.keyboard('{ArrowDown}');
+    await within(dialog).findByRole('option', { name: /Marco Cruz/ });
+    expect(active()).toHaveTextContent('None');
+    await user.keyboard('{ArrowDown}');
+    expect(active()).toHaveTextContent('Hana Reyes');
+    await user.keyboard('{Escape}');
+    expect(within(dialog).queryByRole('listbox')).not.toBeInTheDocument();
+    expect(manager).toHaveTextContent('None');
+
+    await user.keyboard('ma');
+    expect(active()).toHaveTextContent('Marco Cruz');
+    await user.keyboard('{Enter}');
+    expect(manager).toHaveTextContent('Marco Cruz');
+    await user.keyboard(' {Home} ');
+    expect(manager).toHaveTextContent('None');
+
+    await user.keyboard('{Escape}');
+    expect(dialog).not.toBeInTheDocument();
+  });
+
   it('sends only the username when only it changes', async () => {
     const { api, user } = asHr();
     await user.click(await screen.findByRole('button', { name: 'Edit Elena Garcia' }));
