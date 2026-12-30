@@ -244,7 +244,7 @@ Defined once in `shared/src/permissions.ts`. The server enforces it; the client 
 | Permission or rule | employee | manager | hr | admin |
 |---|---|---|---|---|
 | Own profile, leave, attendance; departments; holidays | yes | yes | yes | yes |
-| Active directory (basic), `canSeeEmployee` below | own department, and every manager, hr and admin | yes | yes | yes |
+| Active directory (basic), `canSeeEmployee` below | own department, own manager, and every hr and admin | yes | yes | yes |
 | `team.view`: full records of **direct reports** | | yes | yes | yes |
 | `company.view`: full records of everyone | | | yes | yes |
 | `leave.decideTeam`: decide for direct reports | | yes | yes | yes |
@@ -269,7 +269,10 @@ Implement these once and use them in every service.
   1. Yourself: visible, whatever your status.
   2. A deactivated employee: visible only with `employees.manage`.
   3. A viewer with `team.view` (manager, hr, admin): sees every active employee.
-  4. Any other viewer (employee): sees an active employee only in the same non-null department, or if `canHaveReports(employee.role)` (manager, hr, admin, in any department or none). Two people without a department are not colleagues.
+  4. Any other viewer (employee): sees an active employee only if one of these holds:
+     - same non-null department, which includes a manager in it who is not the viewer's own. Two people without a department are not colleagues.
+     - the viewer's own manager, `employee.id === viewer.managerId`, in any department or none. Not transitive: the manager's manager gets no special treatment.
+     - `can(employee.role, 'company.view')` (hr, admin), in any department or none.
 - `canSeeFull(viewer, employee)`: it is yourself, or you have `company.view`, or you have `team.view` and it is your direct report.
 - **Hidden means 404.** If the viewer cannot see a leave request in full, every endpoint for it returns `LEAVE_REQUEST_NOT_FOUND`, the same as an unknown id. If they can see it but may not act on it, 403.
 - The same holds for employees. `findVisibleEmployee` and `EmployeeService.list` both use `canSeeEmployee`: a hidden person is missing from the list and gives `EMPLOYEE_NOT_FOUND` by id, the same as an unknown id. So the balance of a hidden person is 404, and that of a visible colleague without `canSeeFull` is 403.
@@ -484,8 +487,9 @@ Login body, where `identifier` is an email address or a username, ignoring case.
 | POST `/employees/:id/reactivate` | `employees.manage` | `{}` | 200 `FullEmployee` | 404, account rules |
 | POST `/employees/:id/reset-password` | `employees.manage` | `ResetPasswordSchema` | 204 | 404, account rules |
 
-- `canSeeEmployee` (section 3) applies under every `search` and `departmentId`. An employee who filters by another department gets only its managers, hr and admins, possibly an empty list, not an error.
-- Each entry is `FullEmployee` when `canSeeFull`, otherwise `BasicEmployee`, which never contains username, role, phone, hire date or status. An employee can still infer that a visible person outside their department is a manager, hr or admin, but not which.
+- `canSeeEmployee` (section 3) applies under every `search` and `departmentId`. An employee who filters by another department gets only its hr and admins, and their own manager if in it, possibly an empty list, not an error.
+- Each entry is `FullEmployee` when `canSeeFull`, otherwise `BasicEmployee`, which never contains username, role, phone, hire date or status. An employee can still infer that a visible person outside their department is their own manager, hr or admin.
+- `managerId` and `managerName` are the same for every viewer who can see the record. A colleague's record can therefore name a manager the viewer cannot open: GET by that id gives 404.
 - `search` matches name, email or position, ignoring case, as a substring. It does not match usernames, which would reveal them. Order: name.
 - PATCH leaves omitted fields unchanged. `null` is accepted only for `departmentId` and `managerId`. `updatedAt` always changes. HR and admins may PATCH their own record, except their role.
 
@@ -887,12 +891,13 @@ Split tests into independent files; Vitest runs them in parallel. API tests use 
 - A manager sees direct reports' pending and approved leave in full, also in another department, but a non-report in the own department as `absence`.
 - hr and admin see everything. `scope=company` gives 403 to manager and employee, as do `team` and `company` on leave and attendance lists for an employee.
 - A colleague's request gives 404 on GET, decide (as manager) and cancel. `/employees` gives other people's username, phone, role, hire date only with `access: "full"`, and searching for a username that differs from the name, email and position finds nothing.
-- **Employee list:** an employee gets exactly the active people of their own department, themselves included, and every active manager, hr and admin, also from other departments and without one. An employee of another department or without one, and a deactivated colleague, are missing.
-- `search` by a hidden person's name, email or position, and `departmentId` of their department, alone and combined, do not return them. Another department gives 200 with only its managers, hr and admins.
-- GET `/employees/:id` of a hidden person gives an employee 404 with the same body as an unknown id.
-- An employee without a department gets only themselves and every active manager, hr and admin, not another employee without a department.
+- **Employee list:** an employee gets exactly the active people of their own department, themselves and any manager in it included, their own manager, also from another department, and every active hr and admin, also from other departments and without one. Missing are: an employee of another department or without one, a manager of another department who is not their own, their manager's manager if neither hr, admin nor in the department, and a deactivated colleague.
+- `search` by a hidden person's name, email or position, and `departmentId` of their department, alone and combined, do not return them, neither an employee nor a manager who is not the viewer's own. Another department gives 200 with only its hr and admins, and the viewer's own manager if in it.
+- GET `/employees/:id` of a hidden person, employee or manager, gives an employee 404 with the same body as an unknown id. The own manager from another department gives 200 `BasicEmployee`.
+- A colleague's record names their manager in `managerId` and `managerName`, even when that manager is hidden from the viewer.
+- An employee without a department gets only themselves, their own manager and every active hr and admin, not another employee without a department.
 - manager, hr and admin still get every active employee, in the list and by id.
-- GET `/leave-balances?employeeId=` gives an employee 404 `EMPLOYEE_NOT_FOUND` for a hidden person, and 403 `FORBIDDEN` for a department colleague and for a manager of another department.
+- GET `/leave-balances?employeeId=` gives an employee 404 `EMPLOYEE_NOT_FOUND` for a hidden person, including a manager of another department who is not their own, and 403 `FORBIDDEN` for a department colleague and for their own manager from another department.
 - Announcements for another department or role are missing from the list, calendar and dashboard, and give 404 on PUT. `outToday` has only its three keys for all roles.
 
 ### 7.2 Other server tests
