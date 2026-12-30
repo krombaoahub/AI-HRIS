@@ -114,6 +114,14 @@ describe('removeUnusedAvatars', () => {
     expect((await fs.readdir(pictures)).sort()).toEqual([...kept].sort());
   });
 
+  it('deletes an old temporary file of a version nobody uses', async () => {
+    const store = await openWith([employee(null)]);
+    const stale = `${randomUUID()}.jpg.tmp`;
+    await put(stale, 2 * HOUR_MS);
+    await store.removeUnusedAvatars();
+    expect(await fs.readdir(pictures)).toEqual([]);
+  });
+
   it('judges the age against the given time', async () => {
     const store = await openWith([employee(null)]);
     await put(`${randomUUID()}.jpg`, 0);
