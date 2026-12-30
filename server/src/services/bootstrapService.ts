@@ -47,6 +47,7 @@ export async function bootstrapAdmin(
       managerId: null,
       hireDate: dateInTimeZone(now(), companyTimeZone),
       phone: '',
+      avatarVersion: null,
       createdAt: at,
       updatedAt: at,
     });

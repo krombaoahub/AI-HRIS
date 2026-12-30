@@ -119,6 +119,7 @@ export async function createWorld(overrides: Partial<AppDependencies> = {}) {
       managerId: manager ? IDS[manager] : null,
       hireDate: '2024-03-04',
       phone: `+63 900 111 000${index}`,
+      avatarVersion: null,
       createdAt: START,
       updatedAt: START,
     };

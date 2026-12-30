@@ -2,6 +2,7 @@ import express from 'express';
 import { createAnnouncementController } from './controllers/announcementController';
 import { createAttendanceController } from './controllers/attendanceController';
 import { createAuthController } from './controllers/authController';
+import { createAvatarController } from './controllers/avatarController';
 import { createDepartmentController } from './controllers/departmentController';
 import { createEmployeeController } from './controllers/employeeController';
 import { createHolidayController } from './controllers/holidayController';
@@ -14,6 +15,7 @@ import type { DataStore } from './repositories/dataStore';
 import { announcementRoutes } from './routes/announcementRoutes';
 import { attendanceRoutes } from './routes/attendanceRoutes';
 import { authRoutes } from './routes/authRoutes';
+import { avatarRoutes } from './routes/avatarRoutes';
 import { departmentRoutes } from './routes/departmentRoutes';
 import { employeeRoutes } from './routes/employeeRoutes';
 import { createGuards } from './routes/guards';
@@ -24,6 +26,7 @@ import { AnnouncementService } from './services/announcementService';
 import { AttendanceService } from './services/attendanceService';
 import { AuditService } from './services/auditService';
 import { AuthService } from './services/authService';
+import { AvatarService } from './services/avatarService';
 import { CalendarService } from './services/calendarService';
 import type { ServiceContext } from './services/context';
 import { DashboardService } from './services/dashboardService';
@@ -80,6 +83,7 @@ export function createApp(deps: AppDependencies): express.Express {
     '/api/v1',
     authRoutes(createAuthController(authService, cookieSettings), guards),
     employeeRoutes(createEmployeeController(new EmployeeService(ctx)), guards),
+    avatarRoutes(createAvatarController(new AvatarService(ctx)), guards),
     departmentRoutes(createDepartmentController(new DepartmentService(ctx)), guards),
     leaveRoutes(createLeaveController(new LeaveService(ctx)), guards),
     attendanceRoutes(createAttendanceController(new AttendanceService(ctx)), guards),

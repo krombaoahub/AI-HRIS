@@ -9,9 +9,11 @@ import {
   LeaveStatusSchema,
   LeaveTypeSchema,
   RoleSchema,
+  IdSchema,
   UsernameSchema,
 } from '@app/shared';
 import { z } from 'zod';
+import type { AvatarStore } from './avatarStore';
 
 /*
  * Stored records. These are server-only: they hold password and token hashes
@@ -35,6 +37,7 @@ const EmployeeRecordSchema = z
     managerId: id.nullable(),
     hireDate: IsoDateSchema,
     phone: z.string(),
+    avatarVersion: IdSchema.nullable(),
     createdAt: IsoDateTimeSchema,
     updatedAt: IsoDateTimeSchema,
   })
@@ -127,7 +130,7 @@ const AuditRecordSchema = z
 
 export const DatabaseSchema = z
   .object({
-    version: z.literal(2),
+    version: z.literal(3),
     employees: z.array(EmployeeRecordSchema),
     sessions: z.array(SessionRecordSchema),
     departments: z.array(DepartmentRecordSchema),
@@ -140,14 +143,23 @@ export const DatabaseSchema = z
   })
   .strict();
 
-/** The format before usernames, read only to upgrade it. */
+/* Older formats, read only to upgrade them. */
+
+/** Before profile pictures. */
+export const DatabaseV2Schema = DatabaseSchema.extend({
+  version: z.literal(2),
+  employees: z.array(EmployeeRecordSchema.omit({ avatarVersion: true })),
+});
+
+/** Before usernames. */
 export const DatabaseV1Schema = DatabaseSchema.extend({
   version: z.literal(1),
-  employees: z.array(EmployeeRecordSchema.omit({ username: true })),
+  employees: z.array(EmployeeRecordSchema.omit({ avatarVersion: true, username: true })),
 });
 
 export type Database = z.infer<typeof DatabaseSchema>;
 export type DatabaseV1 = z.infer<typeof DatabaseV1Schema>;
+export type DatabaseV2 = z.infer<typeof DatabaseV2Schema>;
 export type EmployeeRecord = z.infer<typeof EmployeeRecordSchema>;
 export type SessionRecord = z.infer<typeof SessionRecordSchema>;
 export type DepartmentRecord = z.infer<typeof DepartmentRecordSchema>;
@@ -162,11 +174,13 @@ export interface DataStore {
   read(): Readonly<Database>;
   /** Serialized and atomic: if `change` throws or saving fails, nothing changes. */
   mutate<T>(change: (draft: Database) => T): Promise<T>;
+  /** Profile pictures; the database holds only their versions. */
+  readonly avatars: AvatarStore;
 }
 
 export function emptyDatabase(): Database {
   return {
-    version: 2,
+    version: 3,
     employees: [],
     sessions: [],
     departments: [],

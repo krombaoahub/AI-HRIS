@@ -23,6 +23,22 @@ async function write(content: string): Promise<void> {
   await fs.writeFile(file, content);
 }
 
+const VERSION = '7d9f2c1e-3b5a-4c8d-9e0f-1a2b3c4d5e6f';
+
+/** A version 2 database: usernames, but no profile pictures. */
+function version2(emails: string[], extra: object = {}) {
+  const old = version1(emails);
+  return {
+    ...old,
+    version: 2,
+    employees: old.employees.map((item, index) => ({
+      ...item,
+      username: `user${index}`,
+      ...extra,
+    })),
+  };
+}
+
 /** A version 1 database: employees without usernames. */
 function version1(emails: string[], extra: object = {}) {
   const at = '2026-12-29T02:00:00.000Z';
@@ -98,10 +114,21 @@ describe('JsonFileDataStore', () => {
     'null',
     '{"version":1}',
     '{"version":2}',
+    '{"version":3}',
     JSON.stringify(version1(['secret-content@example.com'], { extra: true })),
     JSON.stringify(version1(['secret-content@example.com'], { username: 'kept' })),
+    JSON.stringify(version1(['secret-content@example.com'], { avatarVersion: null })),
+    // Version 2 without usernames.
     JSON.stringify({ ...version1(['secret-content@example.com']), version: 2 }),
-    JSON.stringify({ ...emptyDatabase(), version: 3 }),
+    JSON.stringify(version2(['secret-content@example.com'], { extra: true })),
+    JSON.stringify(version2(['secret-content@example.com'], { avatarVersion: null })),
+    // Version 3 without avatarVersion, and with one that is not a UUID.
+    JSON.stringify({ ...version2(['secret-content@example.com']), version: 3 }),
+    JSON.stringify({
+      ...version2(['secret-content@example.com'], { avatarVersion: '../secret-content' }),
+      version: 3,
+    }),
+    JSON.stringify({ ...emptyDatabase(), version: 4 }),
     JSON.stringify({ ...emptyDatabase(), version: '1' }),
   ])('rejects an invalid file and leaves it untouched: %s', async (content) => {
     await write(content);
@@ -162,10 +189,10 @@ describe('version 1 upgrade', () => {
     expect(second.read()).toEqual(first.read());
     expect(first.read()).toEqual({
       ...old,
-      version: 2,
+      version: 3,
       employees: [
-        { ...old.employees[0], username: 'ben' },
-        { ...old.employees[1], username: 'ben2' },
+        { ...old.employees[0], username: 'ben', avatarVersion: null },
+        { ...old.employees[1], username: 'ben2', avatarVersion: null },
       ],
     });
     expect(await fs.readFile(file, 'utf8')).toBe(content);
@@ -173,8 +200,38 @@ describe('version 1 upgrade', () => {
 
     await add(first, 'one');
     const saved = DatabaseSchema.parse(JSON.parse(await fs.readFile(file, 'utf8')));
-    expect(saved.version).toBe(2);
+    expect(saved.version).toBe(3);
     expect(saved.employees.map((item) => item.username)).toEqual(['ben', 'ben2']);
+    expect(saved.employees.map((item) => item.avatarVersion)).toEqual([null, null]);
     expect((await JsonFileDataStore.open(file)).read()).toEqual(first.read());
+  });
+});
+
+describe('version 2 upgrade', () => {
+  it('keeps everything, adds no picture and writes nothing until a change', async () => {
+    const old = version2(['ben@example.com', 'ana@example.org']);
+    old.employees[0].status = 'inactive';
+    const content = JSON.stringify(old);
+    await write(content);
+
+    const store = await JsonFileDataStore.open(file);
+    expect(store.read()).toEqual({
+      ...old,
+      version: 3,
+      employees: old.employees.map((item) => ({ ...item, avatarVersion: null })),
+    });
+    expect(await fs.readFile(file, 'utf8')).toBe(content);
+
+    await add(store, 'one');
+    const saved = DatabaseSchema.parse(JSON.parse(await fs.readFile(file, 'utf8')));
+    expect(saved.version).toBe(3);
+    expect((await JsonFileDataStore.open(file)).read()).toEqual(store.read());
+  });
+
+  it('keeps the picture of a version 3 file', async () => {
+    const old = version2(['ben@example.com'], { avatarVersion: VERSION });
+    await write(JSON.stringify({ ...old, version: 3 }));
+    const store = await JsonFileDataStore.open(file);
+    expect(store.read().employees[0].avatarVersion).toBe(VERSION);
   });
 });
