@@ -1,70 +1,21 @@
-import { DepartmentInputSchema, type Department } from '@app/shared';
+import type { Department } from '@app/shared';
 import { Plus } from 'lucide-react';
-import {
-  createDepartment,
-  deleteDepartment,
-  listDepartments,
-  updateDepartment,
-} from '@/api/departments';
-import { AppDialog } from '@/components/AppDialog';
+import { deleteDepartment, listDepartments } from '@/api/departments';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { EmptyState } from '@/components/EmptyState';
-import { Field } from '@/components/Field';
-import { Form } from '@/components/Form';
 import { Notices } from '@/components/Notices';
 import { PageHeading } from '@/components/PageHeading';
 import { ResourceView } from '@/components/ResourceView';
 import { RowActions } from '@/components/RowActions';
 import { TableScroll } from '@/components/TableScroll';
 import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
-import { useDialogs, type DialogActions } from '@/hooks/useDialogs';
-import { useForm } from '@/hooks/useForm';
+import { useDialogs } from '@/hooks/useDialogs';
 import { useResource } from '@/hooks/useResource';
-import { useSubmit } from '@/hooks/useSubmit';
+import { DepartmentDialog } from './departments/DepartmentDialog';
 
 type Open =
   | { kind: 'edit'; department: Department | null }
   | { kind: 'delete'; department: Department };
-
-function DepartmentDialog({
-  department,
-  close,
-  done,
-  notFound,
-}: DialogActions & { department: Department | null }) {
-  const { values, errors, set, validate } = useForm({ name: department?.name ?? '' });
-  const { pending, error, run } = useSubmit();
-
-  function submit() {
-    const body = validate(DepartmentInputSchema);
-    if (!body) return;
-    void run(
-      async () => {
-        await (department ? updateDepartment(department.id, body) : createDepartment(body));
-        await done(department ? 'Department updated.' : 'Department added.');
-      },
-      { onNotFound: notFound },
-    );
-  }
-
-  return (
-    <AppDialog
-      title={department ? 'Edit department' : 'Add department'}
-      description="Department names must be unique."
-      pending={pending}
-      onClose={close}
-    >
-      <Form onSubmit={submit} submitLabel="Save" pending={pending} error={error}>
-        <Field label="Name" error={errors.name}>
-          {(props) => (
-            <Input {...props} value={values.name} onChange={(e) => set('name', e.target.value)} />
-          )}
-        </Field>
-      </Form>
-    </AppDialog>
-  );
-}
 
 export function DepartmentsPage() {
   const departments = useResource(listDepartments, 'departments');
@@ -89,6 +40,7 @@ export function DepartmentsPage() {
               <thead>
                 <tr>
                   <th scope="col">Name</th>
+                  <th scope="col">Positions</th>
                   <th scope="col">Employees</th>
                   <th scope="col">
                     <span className="sr-only">Actions</span>
@@ -99,6 +51,9 @@ export function DepartmentsPage() {
                 {list.map((department) => (
                   <tr key={department.id}>
                     <td className="[overflow-wrap:anywhere]">{department.name}</td>
+                    <td className="[overflow-wrap:anywhere]">
+                      {department.positions.join(', ') || 'None'}
+                    </td>
                     <td>{department.employeeCount}</td>
                     <td>
                       <RowActions

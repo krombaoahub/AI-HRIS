@@ -1,69 +1,73 @@
-import { canHaveReports, type Department, type FullEmployee, type Role } from '@app/shared';
-import { listEmployees } from '@/api/employees';
+import type { Department, FullEmployee, Role } from '@app/shared';
 import { Field } from '@/components/Field';
-import { LoadError } from '@/components/LoadError';
-import { SubtitleSelect } from '@/components/SubtitleSelect';
 import { Input } from '@/components/ui/input';
 import { NativeSelect } from '@/components/ui/native-select';
 import type { FieldErrors } from '@/hooks/useForm';
-import { useResource } from '@/hooks/useResource';
 import { ROLE_LABELS } from '@/labels';
-import type { EmployeeValues } from './employeeForm';
+import type { DependentFields, EmployeeValues } from './employeeForm';
+import { ManagerField } from './ManagerField';
+import { PositionField } from './PositionField';
 
-const TEXT_FIELDS = [
+const IDENTITY_FIELDS = [
   ['name', 'Name', 'text'],
   ['email', 'Email', 'email'],
   ['username', 'Username', 'text'],
-  ['position', 'Position', 'text'],
+] as const;
+
+const CONTACT_FIELDS = [
   ['hireDate', 'Hire date', 'date'],
   ['phone', 'Phone', 'tel'],
 ] as const;
 
 export function EmployeeFields({
   values,
+  fields,
   errors,
   set,
+  onDepartmentChange,
   employee,
   departments,
   roles,
   isSelf,
 }: {
   values: EmployeeValues;
+  fields: DependentFields;
   errors: FieldErrors;
   set: <K extends keyof EmployeeValues>(field: K, value: EmployeeValues[K]) => void;
+  onDepartmentChange: (departmentId: string) => void;
   employee: FullEmployee | null;
   departments: Department[];
   roles: Role[];
   isSelf: boolean;
 }) {
-  const people = useResource(() => listEmployees(), 'managers');
-  const managers = (people.data ?? []).filter(
-    (person) =>
-      person.access === 'full' && canHaveReports(person.role) && person.id !== employee?.id,
-  );
-  // Keeps the stored manager selectable while the list loads.
-  const current =
-    employee?.managerId && !managers.some((person) => person.id === employee.managerId)
-      ? { id: employee.managerId, name: employee.managerName ?? 'Current manager' }
-      : null;
+  // Keeps the stored department shown while the list loads.
+  const storedId = employee?.departmentId;
+  const unlisted =
+    storedId && !departments.some((department) => department.id === storedId)
+      ? [{ id: storedId, name: employee?.departmentName ?? 'Current department' }]
+      : [];
+
+  function textFields(list: typeof IDENTITY_FIELDS | typeof CONTACT_FIELDS) {
+    return list.map(([name, label, type]) => (
+      <Field key={name} label={label} error={errors[name]}>
+        {(props) => (
+          <Input
+            {...props}
+            type={type}
+            autoComplete="off"
+            autoCapitalize={name === 'username' ? 'none' : undefined}
+            spellCheck={name === 'username' ? false : undefined}
+            value={values[name]}
+            onChange={(e) => set(name, e.target.value)}
+          />
+        )}
+      </Field>
+    ));
+  }
 
   return (
     <div className="grid gap-4 sm:grid-cols-2">
-      {TEXT_FIELDS.map(([name, label, type]) => (
-        <Field key={name} label={label} error={errors[name]}>
-          {(props) => (
-            <Input
-              {...props}
-              type={type}
-              autoComplete="off"
-              autoCapitalize={name === 'username' ? 'none' : undefined}
-              spellCheck={name === 'username' ? false : undefined}
-              value={values[name]}
-              onChange={(e) => set(name, e.target.value)}
-            />
-          )}
-        </Field>
-      ))}
+      {textFields(IDENTITY_FIELDS)}
       <Field label="Role" error={errors.role}>
         {(props) => (
           <NativeSelect
@@ -86,11 +90,12 @@ export function EmployeeFields({
         {(props) => (
           <NativeSelect
             {...props}
+            required
             value={values.departmentId}
-            onChange={(e) => set('departmentId', e.target.value)}
+            onChange={(e) => onDepartmentChange(e.target.value)}
           >
-            <option value="">None</option>
-            {departments.map((department) => (
+            <option value="">Choose a department</option>
+            {[...unlisted, ...departments].map((department) => (
               <option key={department.id} value={department.id}>
                 {department.name}
               </option>
@@ -98,24 +103,19 @@ export function EmployeeFields({
           </NativeSelect>
         )}
       </Field>
-      <Field label="Manager" error={errors.managerId}>
-        {(props) => (
-          <SubtitleSelect
-            {...props}
-            value={values.managerId}
-            onChange={(id) => set('managerId', id)}
-            options={[
-              { value: '', label: 'None' },
-              ...(current ? [{ value: current.id, label: current.name }] : []),
-              ...managers.map((person) => ({
-                value: person.id,
-                label: person.name,
-                subtitle: [person.position, person.departmentName].filter(Boolean).join(' · '),
-              })),
-            ]}
-          />
-        )}
-      </Field>
+      <PositionField
+        values={values}
+        fields={fields}
+        error={errors.position}
+        onChange={(position) => set('position', position)}
+      />
+      <ManagerField
+        fields={fields}
+        storedName={employee?.managerName ?? null}
+        error={errors.managerId}
+        onChange={(managerId) => set('managerId', managerId)}
+      />
+      {textFields(CONTACT_FIELDS)}
       {!employee && (
         <Field label="Temporary password" error={errors.temporaryPassword}>
           {(props) => (
@@ -128,11 +128,6 @@ export function EmployeeFields({
             />
           )}
         </Field>
-      )}
-      {people.error && (
-        <div className="sm:col-span-2">
-          <LoadError message={people.error.message} onRetry={() => void people.reload()} />
-        </div>
       )}
     </div>
   );

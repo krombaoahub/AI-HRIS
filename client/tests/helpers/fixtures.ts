@@ -29,7 +29,22 @@ const STAMP = '2026-12-28T12:00:00.000Z';
 export const ENGINEERING = DepartmentSchema.parse({
   id: uuid(10),
   name: 'Engineering',
+  positions: ['Engineering Manager', 'QA Engineer', 'Software Engineer', 'Staff'],
   employeeCount: 3,
+});
+
+export const SALES = DepartmentSchema.parse({
+  id: uuid(11),
+  name: 'Sales',
+  positions: ['Account Executive', 'Staff'],
+  employeeCount: 1,
+});
+
+export const FINANCE = DepartmentSchema.parse({
+  id: uuid(12),
+  name: 'Finance',
+  positions: [],
+  employeeCount: 0,
 });
 
 const NAMES: Record<Role, [number, string]> = {
