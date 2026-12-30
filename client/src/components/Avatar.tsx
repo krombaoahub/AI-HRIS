@@ -7,6 +7,7 @@ const SIZES = {
   sm: { pixels: 32, className: 'h-8 w-8 text-xs' },
   md: { pixels: 40, className: 'h-10 w-10 text-sm' },
   lg: { pixels: 96, className: 'h-24 w-24 text-2xl' },
+  xl: { pixels: 160, className: 'h-40 w-40 text-5xl' },
 };
 
 interface AvatarProps {

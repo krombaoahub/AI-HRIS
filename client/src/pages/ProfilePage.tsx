@@ -1,72 +1,58 @@
-import { UpdateProfileSchema, type CurrentUser } from '@app/shared';
-import { updateProfile } from '@/api/auth';
-import { useAuth, useCurrentUser } from '@/auth/useAuth';
-import { DetailList } from '@/components/DetailList';
-import { Field } from '@/components/Field';
-import { Form } from '@/components/Form';
+import { Link, useSearchParams } from 'react-router-dom';
+import { useCurrentUser } from '@/auth/useAuth';
+import { Avatar } from '@/components/Avatar';
 import { Notices } from '@/components/Notices';
 import { PageHeading } from '@/components/PageHeading';
-import { PasswordForm } from '@/components/PasswordForm';
-import { Section } from '@/components/Section';
-import { Input } from '@/components/ui/input';
-import { useForm } from '@/hooks/useForm';
+import { Button } from '@/components/ui/button';
 import { useNotice } from '@/hooks/useNotice';
-import { useSubmit } from '@/hooks/useSubmit';
-import { employeeDetails } from './employees/employeeDetails';
-import { ProfilePictureSection } from './profile/ProfilePictureSection';
-
-function PhoneForm({ user, onSaved }: { user: CurrentUser['user']; onSaved: () => void }) {
-  const { setCurrent } = useAuth();
-  const { values, errors, set, validate } = useForm({ phone: user.phone });
-  const { pending, error, run } = useSubmit();
-
-  function submit() {
-    const body = validate(UpdateProfileSchema);
-    if (!body) return;
-    void run(async () => {
-      setCurrent(await updateProfile(body));
-      onSaved();
-    });
-  }
-
-  return (
-    <Form onSubmit={submit} submitLabel="Save" pending={pending} error={error}>
-      <Field label="Phone" error={errors.phone}>
-        {(props) => (
-          <Input
-            {...props}
-            type="tel"
-            autoComplete="tel"
-            value={values.phone}
-            onChange={(e) => set('phone', e.target.value)}
-          />
-        )}
-      </Field>
-    </Form>
-  );
-}
+import { cn } from '@/lib/utils';
+import { AccountSettings } from './profile/AccountSettings';
+import { ProfileAbout } from './profile/ProfileAbout';
+import { ProfileBanner } from './profile/ProfileBanner';
+import { ProfileOverview } from './profile/ProfileOverview';
 
 export function ProfilePage() {
   const { user } = useCurrentUser();
   const notice = useNotice();
+  const [params] = useSearchParams();
+  const managing = params.get('view') === 'account';
+
   return (
-    <>
-      <PageHeading title="My profile" />
-      <Notices notice={notice} />
-      <div className="grid gap-4 md:grid-cols-2">
-        <Section title="My record">
-          <DetailList details={employeeDetails(user)} />
-        </Section>
-        <div className="space-y-4">
-          <ProfilePictureSection user={user} notice={notice} />
-          <Section title="Contact">
-            <PhoneForm user={user} onSaved={() => notice.showSuccess('Profile saved.')} />
-          </Section>
-          <Section title="Password">
-            <PasswordForm />
-          </Section>
+    // The negative margins undo the padding of <main>, so that the banner reaches its edges.
+    <div className="-mx-4 -mt-4 sm:-mx-6 sm:-mt-6 lg:-mx-8 lg:-mt-8">
+      <ProfileBanner />
+      <div className="mx-auto grid max-w-6xl gap-x-10 gap-y-8 px-4 sm:px-6 lg:grid-cols-[18rem_minmax(0,1fr)] lg:px-8">
+        <div className="min-w-0 space-y-6">
+          <div className="space-y-4 [overflow-wrap:anywhere]">
+            <Avatar
+              person={user}
+              size="xl"
+              className="relative -mt-20 border-4 border-background"
+            />
+            <PageHeading title={user.name} />
+          </div>
+          <Button asChild variant="secondary" className="w-full">
+            <Link
+              to={managing ? '/profile' : '/profile?view=account'}
+              onClick={() => notice.showSuccess('')}
+            >
+              {managing ? 'Back to profile' : 'Manage your account'}
+            </Link>
+          </Button>
+          {/* On one column the settings would otherwise open out of sight, below this card. */}
+          <div className={cn(managing && 'hidden lg:block')}>
+            <ProfileAbout user={user} />
+          </div>
+        </div>
+        <div className="min-w-0 space-y-4 lg:pt-8">
+          <Notices notice={notice} />
+          {managing ? (
+            <AccountSettings user={user} notice={notice} />
+          ) : (
+            <ProfileOverview user={user} />
+          )}
         </div>
       </div>
-    </>
+    </div>
   );
 }
