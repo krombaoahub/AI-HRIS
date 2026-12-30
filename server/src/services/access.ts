@@ -1,6 +1,7 @@
 /* Viewer rules: who sees what and who may act (docs/ARCHITECTURE.md section 3). */
 import {
   can,
+  canHaveReports,
   canUseAudience,
   isAddressedTo,
   type Permission,
@@ -52,19 +53,25 @@ export function canSeeFull(viewer: Viewer, employee: EmployeeRecord): boolean {
   );
 }
 
-/** Deactivated employees exist only for account managers and themselves. */
+/** Whether the person exists for the viewer at all. The first rule that applies decides. */
+export function canSeeEmployee(viewer: Viewer, employee: EmployeeRecord): boolean {
+  if (employee.id === viewer.id) return true;
+  if (employee.status !== 'active') return can(viewer.role, 'employees.manage');
+  if (can(viewer.role, 'team.view')) return true;
+  return (
+    (viewer.departmentId !== null && employee.departmentId === viewer.departmentId) ||
+    canHaveReports(employee.role)
+  );
+}
+
+/** A person the viewer cannot see is reported the same as an unknown id. */
 export function findVisibleEmployee(
   db: Readonly<Database>,
   viewer: Viewer,
   id: string,
 ): EmployeeRecord {
   const employee = db.employees.find((item) => item.id === id);
-  const hidden =
-    !employee ||
-    (employee.status !== 'active' &&
-      employee.id !== viewer.id &&
-      !can(viewer.role, 'employees.manage'));
-  if (hidden) throw new AppError('EMPLOYEE_NOT_FOUND');
+  if (!employee || !canSeeEmployee(viewer, employee)) throw new AppError('EMPLOYEE_NOT_FOUND');
   return employee;
 }
 

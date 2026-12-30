@@ -7,7 +7,16 @@ import {
   type Employee,
 } from '@app/shared';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { createWorld, data, IDS, SALES, type Who, type World } from './helpers/world';
+import {
+  createWorld,
+  data,
+  ENGINEERING,
+  IDS,
+  SALES,
+  UNKNOWN_ID,
+  type Who,
+  type World,
+} from './helpers/world';
 
 const RANGE = 'from=2026-12-28&to=2027-01-31';
 
@@ -216,6 +225,110 @@ describe('employee redaction', () => {
     }
     expect((await world.call('hr', 'get', `/employees/${IDS.ben}`)).status).toBe(200);
     expect((await calendar('hr')).text).not.toContain('Ben Tan');
+  });
+});
+
+describe('employee visibility', () => {
+  const everyone = Object.keys(IDS) as Who[];
+  const idsOf = (...people: Who[]): string[] => people.map((who) => IDS[who]).sort();
+
+  const listed = async (who: Who, query = ''): Promise<string[]> => {
+    const reply = await world.call(who, 'get', `/employees${query}`);
+    expect(reply.status).toBe(200);
+    return data<Employee[]>(reply)
+      .map((item) => item.id)
+      .sort();
+  };
+
+  const change = (who: Who, values: object): Promise<void> =>
+    world.store.mutate((draft) => {
+      Object.assign(draft.employees.find((item) => item.id === IDS[who])!, values);
+    });
+
+  it('lists the own department and every manager, hr and admin to an employee', async () => {
+    // Managers, hr and admins of other departments and without one are included.
+    expect(await listed('employee')).toEqual(
+      idsOf('employee', 'ben', 'colin', 'manager', 'sofia', 'hr', 'admin'),
+    );
+    expect(await listed('sam')).toEqual(idsOf('sam', 'priya', 'sofia', 'manager', 'hr', 'admin'));
+  });
+
+  it('leaves out deactivated people and employees without a department', async () => {
+    await change('colin', { status: 'inactive' });
+    await change('sofia', { status: 'inactive' });
+    await change('ben', { departmentId: null });
+    expect(await listed('employee')).toEqual(idsOf('employee', 'manager', 'hr', 'admin'));
+  });
+
+  it('does not find hidden people through search or the department filter', async () => {
+    await change('sam', { position: 'Quokka Wrangler' });
+    for (const search of ['Sam%20Ortiz', 'sam%40example.com', 'quokka']) {
+      expect(await listed('employee', `?search=${search}`)).toEqual([]);
+      expect(await listed('employee', `?search=${search}&departmentId=${SALES}`)).toEqual([]);
+      // The same query does find the person for those who may see them.
+      expect(await listed('hr', `?search=${search}&departmentId=${SALES}`)).toEqual(idsOf('sam'));
+    }
+    expect(await listed('employee', `?departmentId=${SALES}`)).toEqual(idsOf('sofia'));
+    expect(await listed('employee', `?departmentId=${ENGINEERING}`)).toEqual(
+      idsOf('employee', 'ben', 'colin', 'manager'),
+    );
+  });
+
+  it('gives only the managers, hr and admins of another department', async () => {
+    await change('hr', { departmentId: SALES });
+    await change('admin', { departmentId: SALES });
+    expect(await listed('employee', `?departmentId=${SALES}`)).toEqual(
+      idsOf('sofia', 'hr', 'admin'),
+    );
+    await change('sofia', { departmentId: ENGINEERING });
+    await change('hr', { departmentId: null });
+    await change('admin', { departmentId: null });
+    expect(await listed('employee', `?departmentId=${SALES}`)).toEqual([]);
+  });
+
+  it('reports a hidden person to an employee as unknown', async () => {
+    const unknown = await world.call('employee', 'get', `/employees/${UNKNOWN_ID}`);
+    expect([unknown.status, unknown.body.code]).toEqual([404, 'EMPLOYEE_NOT_FOUND']);
+    for (const who of ['priya', 'sam'] as Who[]) {
+      const hidden = await world.call('employee', 'get', `/employees/${IDS[who]}`);
+      expect(hidden.status).toBe(404);
+      expect(hidden.body).toEqual(unknown.body);
+    }
+    for (const who of ['employee', 'ben', 'colin', 'manager', 'sofia', 'hr', 'admin'] as Who[]) {
+      expect((await world.call('employee', 'get', `/employees/${IDS[who]}`)).status).toBe(200);
+    }
+  });
+
+  it('does not make two employees without a department colleagues', async () => {
+    await change('employee', { departmentId: null });
+    await change('ben', { departmentId: null });
+    expect(await listed('employee')).toEqual(idsOf('employee', 'manager', 'sofia', 'hr', 'admin'));
+    const reply = await world.call('employee', 'get', `/employees/${IDS.ben}`);
+    expect([reply.status, reply.body.code]).toEqual([404, 'EMPLOYEE_NOT_FOUND']);
+  });
+
+  it.each(['manager', 'sofia', 'hr', 'admin'] as Who[])(
+    'still shows %s every active employee',
+    async (viewer) => {
+      await change('ben', { departmentId: null });
+      expect(await listed(viewer)).toEqual(idsOf(...everyone));
+      for (const who of everyone) {
+        expect((await world.call(viewer, 'get', `/employees/${IDS[who]}`)).status).toBe(200);
+      }
+    },
+  );
+
+  it('answers balances of hidden people with 404 and of visible ones with 403', async () => {
+    const balancesOf = async (who: Who): Promise<unknown[]> => {
+      const reply = await world.call('employee', 'get', `/leave-balances?employeeId=${IDS[who]}`);
+      return [reply.status, reply.body.code];
+    };
+    for (const who of ['priya', 'sam'] as Who[]) {
+      expect(await balancesOf(who)).toEqual([404, 'EMPLOYEE_NOT_FOUND']);
+    }
+    for (const who of ['ben', 'colin', 'manager', 'sofia'] as Who[]) {
+      expect(await balancesOf(who)).toEqual([403, 'FORBIDDEN']);
+    }
   });
 });
 

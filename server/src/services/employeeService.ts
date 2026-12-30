@@ -14,7 +14,7 @@ import type { Database, EmployeeRecord } from '../repositories/dataStore';
 import { AppError } from '../utils/appError';
 import { hashPassword } from '../utils/password';
 import { compareIgnoringCase, compareText } from '../utils/sort';
-import { findVisibleEmployee, requireViewer } from './access';
+import { canSeeEmployee, findVisibleEmployee, requireViewer } from './access';
 import { recordAudit } from './auditTrail';
 import { timestamp, type AuthContext, type ServiceContext } from './context';
 import { toEmployee, toFullEmployee } from './mappers';
@@ -94,6 +94,7 @@ export class EmployeeService {
     return db.employees
       .filter(
         (item) =>
+          canSeeEmployee(viewer, item) &&
           (query.status === 'all' || item.status === query.status) &&
           (query.departmentId === undefined || item.departmentId === query.departmentId) &&
           (search === undefined ||

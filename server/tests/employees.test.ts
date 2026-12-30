@@ -44,14 +44,21 @@ describe('employees', () => {
 
   it('searches and filters, sorted by name', async () => {
     const world = await createWorld();
-    const names = async (query: string): Promise<string[]> =>
-      data<Employee[]>(await world.call('employee', 'get', `/employees${query}`)).map(
-        (item) => item.name,
-      );
+    const names = async (who: Who, query: string): Promise<string[]> =>
+      data<Employee[]>(await world.call(who, 'get', `/employees${query}`)).map((item) => item.name);
     // Marco matches through his email, manager@example.com.
-    expect(await names('?search=an')).toEqual(['Ada Santos', 'Ben Tan', 'Hana Reyes', 'Marco Cruz']);
-    expect(await names('?search=SAM%40')).toEqual(['Sam Ortiz']);
-    expect(await names(`?departmentId=${SALES}`)).toEqual(['Priya Shah', 'Sam Ortiz', 'Sofia Lim']);
+    const matchingAn = ['Ada Santos', 'Ben Tan', 'Hana Reyes', 'Marco Cruz'];
+    expect(await names('hr', '?search=an')).toEqual(matchingAn);
+    expect(await names('hr', '?search=SAM%40')).toEqual(['Sam Ortiz']);
+    expect(await names('hr', `?departmentId=${SALES}`)).toEqual([
+      'Priya Shah',
+      'Sam Ortiz',
+      'Sofia Lim',
+    ]);
+    // An Engineering employee: of Sales, only its manager.
+    expect(await names('employee', '?search=an')).toEqual(matchingAn);
+    expect(await names('employee', '?search=SAM%40')).toEqual([]);
+    expect(await names('employee', `?departmentId=${SALES}`)).toEqual(['Sofia Lim']);
     expect((await world.call('employee', 'get', '/employees?search=')).status).toBe(400);
     expect((await world.call('employee', 'get', '/employees?search=a&search=b')).status).toBe(400);
   });
