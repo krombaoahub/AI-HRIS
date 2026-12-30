@@ -1,7 +1,8 @@
 import { z } from 'zod';
 import { IdSchema, NAME_MAX_LENGTH, requiredText } from './common';
 import { IsoDateSchema, IsoDateTimeSchema } from './dates';
-import { RoleSchema } from './permissions';
+import { PositionSchema } from './departments';
+import { RoleSchema, type Role } from './permissions';
 
 export const PASSWORD_MIN_LENGTH = 10;
 export const PASSWORD_MAX_LENGTH = 128;
@@ -87,14 +88,22 @@ export const EmployeeSchema = z.discriminatedUnion('access', [
 ]);
 export type Employee = z.infer<typeof EmployeeSchema>;
 
+const DEPARTMENT_REQUIRED = 'Department is required';
+
+/** `managerId` must also satisfy `managerRule`, which needs the other employees. */
 const writableFields = z
   .object({
     name: requiredText('Name', NAME_MAX_LENGTH),
     email: EmailSchema,
     username: UsernameSchema,
     role: RoleSchema,
-    position: requiredText('Position', NAME_MAX_LENGTH),
-    departmentId: IdSchema.nullable(),
+    /** One of the department's positions, with the same spelling. */
+    position: PositionSchema,
+    /** Older records may have none, but nobody can be moved out of every department. */
+    departmentId: z
+      .string({ required_error: DEPARTMENT_REQUIRED, invalid_type_error: DEPARTMENT_REQUIRED })
+      .min(1, DEPARTMENT_REQUIRED)
+      .uuid('Must be a valid id'),
     managerId: IdSchema.nullable(),
     hireDate: IsoDateSchema,
     phone: PhoneSchema,
@@ -110,6 +119,49 @@ export const UpdateEmployeeSchema = writableFields
   .partial()
   .refine((value) => Object.keys(value).length > 0, 'At least one field is required');
 export type UpdateEmployeeDTO = z.infer<typeof UpdateEmployeeSchema>;
+
+/** The part of an employee that decides who manages a department. */
+export interface ManagerCandidate {
+  id: string;
+  role: Role;
+  status: EmployeeStatus;
+  departmentId: string | null;
+}
+
+/** Where a person's manager comes from. */
+export type ManagerRule =
+  /** Anyone who can have reports, or nobody. */
+  | { kind: 'free' }
+  /** Always the department's only manager. */
+  | { kind: 'fixed'; managerId: string }
+  /** One of the department's managers, in the order of `people`. */
+  | { kind: 'choice'; managerIds: string[] };
+
+/**
+ * Only the role `employee` follows the department: otherwise two managers of one
+ * department would have to report to each other. `id` is null for a new person.
+ * `people` is the whole company; anyone who is not an active manager of the
+ * department is ignored.
+ */
+export function managerRule(
+  person: { id: string | null; role: Role; departmentId: string | null },
+  people: readonly ManagerCandidate[],
+): ManagerRule {
+  if (person.role !== 'employee' || person.departmentId === null) return { kind: 'free' };
+  const managerIds = people
+    .filter(
+      (item) =>
+        item.departmentId === person.departmentId &&
+        item.role === 'manager' &&
+        item.status === 'active' &&
+        item.id !== person.id,
+    )
+    .map((item) => item.id);
+  if (managerIds.length === 0) return { kind: 'free' };
+  return managerIds.length === 1
+    ? { kind: 'fixed', managerId: managerIds[0] }
+    : { kind: 'choice', managerIds };
+}
 
 export const ResetPasswordSchema = z.object({ temporaryPassword: PasswordSchema }).strict();
 export type ResetPasswordDTO = z.infer<typeof ResetPasswordSchema>;

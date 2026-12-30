@@ -238,7 +238,7 @@ All ids are UUID v4, set by the server. Text limits are in the shared input sche
 |---|---|
 | `employees` | `id, name, email` (lower case, unique)`, username` (lower case, unique)`, passwordHash, mustChangePassword, role, status, position, departmentId?, managerId?, hireDate, phone, avatarVersion?, createdAt, updatedAt` |
 | `sessions` | `tokenHash, employeeId, createdAt, expiresAt` |
-| `departments` | `id, name` (unique, ignoring case) |
+| `departments` | `id, name` (unique, ignoring case)`, positions` (`string[]`, sorted and unique, both ignoring case) |
 | `leaveRequests` | `id, employeeId, type, startDate, endDate, dayPart, days, reason, status, decidedById?, decidedAt?, decisionNote, createdAt, updatedAt` |
 | `leaveAdjustments` | `id, employeeId, year, type, days, reason, byId, at` |
 | `attendance` | `id, employeeId, workDate, timeIn, timeOut?, correction?` where `correction` is `{ byId, at, reason }` |
@@ -246,7 +246,7 @@ All ids are UUID v4, set by the server. Text limits are in the shared input sche
 | `announcements` | `id, title, body, audience, startDate?, endDate?, authorId, createdAt, updatedAt` |
 | `auditLog` | `id, at, actorId, actorName, action, targetId, summary` |
 
-`?` marks a nullable field; it is stored as `null`, never left out. An employee is also the login account. Employees are never deleted, only deactivated, so references by id stay valid.
+`?` marks a nullable field; it is stored as `null`, never left out. An employee is also the login account. Employees are never deleted, only deactivated, so references by id stay valid. `employees.position` is the text itself, not a reference; "Department positions" below ties it to the department.
 
 ### Permission matrix
 
@@ -265,7 +265,7 @@ Defined once in `shared/src/permissions.ts`. The server enforces it; the client 
 | `announcements.manageAll`: any audience | | | yes | yes |
 | `employees.manage`: hr, manager and employee accounts (`canManageRole`) | | | yes | yes |
 | `employees.manageAdmins`: admin accounts, granting admin | | | | yes |
-| `departments.manage`, `holidays.manage` | | | yes | yes |
+| `departments.manage` (names and positions), `holidays.manage` | | | yes | yes |
 | `audit.view` | | | | yes |
 | Calendar scopes (`calendarScopesFor`) | mine, team | mine, team | all | all |
 | Leave and attendance scopes (`recordScopesFor`) | mine | mine, team | all | all |
@@ -300,16 +300,65 @@ Implement these once and use them in every service.
 | Email already used, by an active or inactive employee | 409 `EMAIL_TAKEN` |
 | Username already used, by an active or inactive employee | 409 `USERNAME_TAKEN` |
 | Unknown `departmentId` | 404 `DEPARTMENT_NOT_FOUND` |
-| `managerId` unknown, inactive, or `canHaveReports(role)` is false | 409 `INVALID_MANAGER` |
+| Changing `position` while the person has no department | 409 `DEPARTMENT_REQUIRED` |
+| The position is not one of the department's ("Department positions" below) | 409 `INVALID_POSITION` |
+| `managerId` unknown, inactive, or `canHaveReports(role)` is false; or against the department's managers ("Automatic manager" below) | 409 `INVALID_MANAGER` |
 | `managerId` is the employee, or somewhere below them | 409 `REPORTING_CYCLE` |
-| Deactivating, or changing the role to employee, while having **active** direct reports | 409 `HAS_DIRECT_REPORTS` |
+| Deactivating, or changing the role to employee, while having **active** direct reports that the same change does not move to another manager | 409 `HAS_DIRECT_REPORTS` |
 
-Check them in this order. On PATCH, check the manager only when `managerId` changes. Self-rules come before `canManageRole`.
+Check them in this order; "Automatic manager" has the exact steps from `INVALID_MANAGER` on. On PATCH, a field sent with its stored value counts as not changed. Self-rules come before `canManageRole`.
 
 - **Username** (`UsernameSchema`): 2 to 30 characters, letters, digits, `.`, `_` and `-`, starting with a letter or digit; trimmed and lower-cased. Set by hr or admin on create and changed by them on PATCH, including on their own record. It is a login identifier, so it is returned only in `FullEmployee`, never in `BasicEmployee`. Changing it keeps the person's sessions.
-- **Deactivating** deletes the person's sessions and cancels their pending leave. An open attendance entry stays for HR to correct. Deactivating twice, or reactivating an active person, returns 200 and changes nothing. A reactivated person whose manager is no longer valid gets `managerId: null`.
+- **Deactivating** deletes the person's sessions and cancels their pending leave. An open attendance entry stays for HR to correct. Deactivating twice, or reactivating an active person, returns 200 and changes nothing. The manager of a reactivated person is settled as described in "Automatic manager".
 - **Resetting a password** sets `mustChangePassword`, deletes the person's sessions and clears their change-password throttle. New accounts also start with `mustChangePassword: true`.
 - **Changing your own password** clears `mustChangePassword` and deletes your other sessions, keeping the current one.
+
+### Department positions
+
+- `PositionsSchema`: at most `MAX_DEPARTMENT_POSITIONS` (50) entries, each trimmed, 1 to `NAME_MAX_LENGTH` characters, unique ignoring case (`toLowerCase`). The server stores and returns them sorted ignoring case, whatever order was sent. An empty list is allowed.
+- **On an employee:** on create, and on a PATCH that changes `position` or `departmentId`, the resulting position must equal one of the resulting department's positions exactly, including letter case. Changing only the department therefore fails if the new one lacks the current position. Applies to every role.
+- **Older records** can have a position outside the list, or no department (such as the bootstrap admin). A PATCH that changes neither field is accepted, and so is a reactivation. `departmentId: null` is never accepted in a request, so nobody can be moved out of every department.
+- **Removing a position** in a department PUT that any employee of that department holds, active or not, gives `POSITION_IN_USE`. Positions are compared exactly, so a new spelling is a removal and an addition, and a change of letter case alone is refused as well while someone holds it. To rename a position in use: add the new one, move the people, remove the old one.
+
+### Automatic manager
+
+A person with the role `employee` is managed by their department. **Department managers** are the active people with role `manager` in that department, other than the person. `managerRule(person, people)` in `shared/src/employees.ts` is the only place that decides this; the server and the form both use it.
+
+| Department managers | `managerRule` | `managerId` |
+|---|---|---|
+| exactly one | `fixed` | always that person, not editable |
+| several | `choice` | one of them, chosen by the user; `null` is refused |
+| none, or no department | `free` | anyone active with `canHaveReports`, or `null` |
+
+For the roles manager, hr and admin the rule is always `free`. Otherwise two managers of one department would have to report to each other. hr and admin people of a department are not department managers.
+
+**The person being changed.** Compute the rule from the draft after the change:
+
+| Rule | POST | PATCH |
+|---|---|---|
+| `fixed` | `managerId` must be that person, else `INVALID_MANAGER`; `null` too | sent and different, `null` included: `INVALID_MANAGER`. Omitted: the server sets it, also when the PATCH is about something else |
+| `choice` | must be one of them, else `INVALID_MANAGER` | if `managerId`, `departmentId` or `role` changes, the resulting `managerId` must be one of them, else `INVALID_MANAGER`. Otherwise the stored value stays, even one outside the set: it is replaced only when someone next edits the person in the form, which requires a choice (section 6) |
+| `free` | validated as in the account rules; `null` allowed | validated only when `managerId` changes; `null` allowed |
+
+A conflicting value is refused rather than overridden, so that the user never sees a manager other than the one confirmed.
+
+**Reactivating.** `fixed`: that person. Otherwise the stored manager if still active with `canHaveReports`, also one outside a `choice`; else `null`.
+
+**Everyone else.** When a change adds someone to or removes someone from a department's managers, that department is affected; moving a manager affects both the old and the new one. The change can be a create, a new role or department, a deactivation or a reactivation. For each affected department with **exactly one** manager left, every active `employee` in it whose `managerId` differs is pointed to that manager in the same `mutate`, with a new `updatedAt` and an audit entry (section 5.8). With several or none left, stored managers stay as they are. Inactive people are skipped and settled on reactivation. This is a consequence of the change, so it needs no permission beyond the change's own.
+
+**Order**, inside one `mutate`; an error at any step discards all of it:
+
+1. The account rules up to and including `INVALID_POSITION`.
+2. Apply the change to the person.
+3. Settle their manager by the tables above: `INVALID_MANAGER`, and for `free` also `REPORTING_CYCLE`.
+4. Point the employees of the affected departments to their only manager.
+5. When deactivating or changing the role to employee: `HAS_DIRECT_REPORTS` if anyone active still reports to the person.
+6. For `fixed` and `choice`: `REPORTING_CYCLE`.
+
+- Step 5 comes after step 4 so that a manager can be replaced: once a second manager is in the department, the first can be deactivated or demoted at once, and their employees follow the one who stays. Reports with another role, or in another department, still block it. Without a successor it is refused; HR adds or promotes one first, or moves the manager to another department, which makes the employees' managers `free`.
+- A manager who moves to another department keeps the old reports if no other manager is left there. This is not an error.
+- An automatic manager cannot close a loop: everyone in the chain above an active manager is active and has `canHaveReports`, and after step 5 the role `employee` has no active reports. Step 6 only guards against data edited by hand; in step 4 and in the version 4 upgrade such a person is skipped and keeps the stored manager.
+- `managerId` decides who sees a full record and who approves leave, so both move with it, also for pending requests.
 
 ### Leave rules
 
@@ -368,7 +417,7 @@ First select people by scope, then redact each request for the viewer. The same 
 Profile pictures are the one exception; they are separate files, described below.
 
 ```json
-{ "version": 3, "employees": [], "sessions": [], "departments": [], "leaveRequests": [], "leaveAdjustments": [], "attendance": [], "holidays": [], "announcements": [], "auditLog": [] }
+{ "version": 4, "employees": [], "sessions": [], "departments": [], "leaveRequests": [], "leaveAdjustments": [], "attendance": [], "holidays": [], "announcements": [], "auditLog": [] }
 ```
 
 `JsonFileDataStore` is used by the running server, `MemoryDataStore` by API tests. Both serialize `mutate`.
@@ -382,15 +431,16 @@ Profile pictures are the one exception; they are separate files, described below
 - A service that finds nothing to change should not call `mutate`.
 - The audit log keeps the newest 10,000 entries. Only one server process may use a data file.
 
-**Upgrade from older versions.** Version 2 added `username` to `employees`, validated with `UsernameSchema`. Version 3 adds `avatarVersion`, validated with `IdSchema.nullable()`. In `open`, after parsing the JSON:
+**Upgrade from older versions.** Version 2 added `username` to `employees`, validated with `UsernameSchema`. Version 3 added `avatarVersion`, validated with `IdSchema.nullable()`. Version 4 adds `positions` to `departments`, validated as an array of strings. In `open`, after parsing the JSON:
 
 | `version` | Validate with | Then |
 |---|---|---|
 | 1 | the version 2 schema with `version: 1` and employees without `username` | add the usernames, set `version` to 2 and continue as version 2 |
-| 2 | the current schema with `version: 2` and employees without `avatarVersion` | add `avatarVersion: null` to every employee, set `version` to 3 and validate with the current schema |
-| anything else | the current schema, which accepts only `version` 3 | |
+| 2 | the version 3 schema with `version: 2` and employees without `avatarVersion` | add `avatarVersion: null` to every employee, set `version` to 3 and continue as version 3 |
+| 3 | the current schema with `version: 3` and departments without `positions` | add the positions and apply the automatic manager, as below; set `version` to 4 and validate with the current schema |
+| anything else | the current schema, which accepts only `version` 4 | |
 
-Everything else in the file is kept as it is. A failure in any case is an invalid file, as above. `open` itself never writes: the upgraded data is saved by the first change, such as the first login. Until then every start derives the same data from the same file. A server older than this version refuses a version 3 file.
+Everything else in the file is kept as it is. A failure in any case is an invalid file, as above. `open` itself never writes: the upgraded data is saved by the first change, such as the first login. Until then every start derives the same data from the same file. A server older than this version refuses a version 4 file.
 
 For version 1, derive the usernames in the order of the `employees` array, inactive ones included:
 
@@ -403,6 +453,13 @@ For version 1, derive the usernames in the order of the `employees` array, inact
 | `ben@example.com`, `ben@example.org` | `ben`, `ben2` |
 | `o'brien+hr@example.com` | `o-brien-hr` |
 | `al@example.com`, `a@example.com` | `al`, `usera` |
+
+For version 3, in the order of the `employees` array:
+
+1. Each department gets the distinct non-empty positions of its employees, active or not, sorted ignoring case. If spellings differ only by letter case, keep the first and give the other employees that spelling. A department without employees gets an empty list. There is no upper limit here: a department with more than 50 opens, and its next PUT must bring it down to 50.
+2. Then every active person for whom `managerRule` is `fixed` gets that manager, except where it would close a loop. All others keep theirs, also one outside a `choice`.
+
+Neither step changes `updatedAt` or writes an audit entry, because `open` has no actor and must give the same result every time.
 
 ### Profile pictures: `store.avatars`
 
@@ -440,8 +497,8 @@ The code is in `shared/src/`. Types are inferred from the schemas and share thei
 | `permissions.ts` | `RoleSchema`, `PermissionSchema`, `ScopeSchema` | `ROLE_PERMISSIONS`, `can`, `canManageRole`, `assignableRoles`, `canHaveReports`, `recordScopesFor`, `calendarScopesFor`, `defaultCalendarScope` |
 | `auth.ts` | `LoginSchema`, `ChangePasswordSchema`, `CurrentUserSchema` | |
 | `avatar.ts` | `UpdateAvatarSchema`, `AvatarQuerySchema` | `AVATAR_SIZE`, `AVATAR_MEDIA_TYPE`, `AVATAR_MAX_BYTES`, `AVATAR_MAX_BASE64_LENGTH`, `AVATAR_SOURCE_TYPES`, `AVATAR_SOURCE_MAX_BYTES` |
-| `employees.ts` | `BasicEmployeeSchema`, `FullEmployeeSchema`, `EmployeeSchema` (union on `access`), `EmployeeStatusSchema`, `CreateEmployeeSchema`, `UpdateEmployeeSchema`, `ResetPasswordSchema`, `UpdateProfileSchema`, `EmployeeListQuerySchema`, `EmailSchema`, `UsernameSchema`, `PasswordSchema`, `PhoneSchema` | password and username length limits |
-| `departments.ts` | `DepartmentSchema`, `DepartmentInputSchema` | |
+| `employees.ts` | `BasicEmployeeSchema`, `FullEmployeeSchema`, `EmployeeSchema` (union on `access`), `EmployeeStatusSchema`, `CreateEmployeeSchema`, `UpdateEmployeeSchema`, `ResetPasswordSchema`, `UpdateProfileSchema`, `EmployeeListQuerySchema`, `EmailSchema`, `UsernameSchema`, `PasswordSchema`, `PhoneSchema` | `managerRule`, types `ManagerRule` and `ManagerCandidate`, password and username length limits |
+| `departments.ts` | `DepartmentSchema`, `DepartmentInputSchema`, `PositionSchema`, `PositionsSchema` | `MAX_DEPARTMENT_POSITIONS` |
 | `leave.ts` | `LeaveRequestSchema`, `CreateLeaveRequestSchema`, `DecideLeaveRequestSchema`, `LeaveListQuerySchema`, `LeaveBalanceSchema`, `LeaveBalanceSummarySchema`, `LeaveBalanceQuerySchema`, `AdjustLeaveBalanceSchema`, `LeaveTypeSchema`, `BalanceLeaveTypeSchema`, `LeaveStatusSchema`, `DayPartSchema` | `YEARLY_ENTITLEMENT`, `MAX_BACKDATE_DAYS`, `hasBalance`, `countLeaveDays`, `leaveConflicts` |
 | `attendance.ts` | `AttendanceEntrySchema`, `AttendanceTodaySchema`, `AttendanceStateSchema`, `AttendanceListQuerySchema`, `CreateAttendanceEntrySchema`, `CorrectAttendanceEntrySchema` | `STALE_AFTER_HOURS`, `MAX_ENTRY_HOURS` |
 | `holidays.ts` | `HolidaySchema`, `HolidayInputSchema`, `HolidayListQuerySchema` | |
@@ -449,6 +506,21 @@ The code is in `shared/src/`. Types are inferred from the schemas and share thei
 | `calendar.ts` | `CalendarSchema`, `CalendarItemSchema` (union on `kind`) and its four members, `CalendarQuerySchema` | |
 | `dashboard.ts` | `DashboardSchema`, `OutTodaySchema`, `HeadcountSchema` | |
 | `audit.ts` | `AuditEntrySchema`, `AuditPageSchema`, `AuditListQuerySchema`, `AuditActionSchema` | `AUDIT_PAGE_SIZE` |
+
+```ts
+interface ManagerCandidate { id: string; role: Role; status: EmployeeStatus; departmentId: string | null }
+type ManagerRule =
+  | { kind: 'free' }
+  | { kind: 'fixed'; managerId: string }
+  | { kind: 'choice'; managerIds: string[] };
+
+function managerRule(
+  person: { id: string | null; role: Role; departmentId: string | null },   // id null: not created yet
+  people: readonly ManagerCandidate[],                                      // the whole company
+): ManagerRule;
+```
+
+The server passes `EmployeeRecord`s and the client `FullEmployee`s; both have the needed fields.
 
 Do not redeclare any of these in `client/` or `server/`.
 
@@ -545,7 +617,9 @@ Login body, where `identifier` is an email address or a username, ignoring case.
 - Each entry is `FullEmployee` when `canSeeFull`, otherwise `BasicEmployee`, which never contains username, role, phone, hire date or status. An employee can still infer that a visible person outside their department is their own manager, hr or admin.
 - `managerId` and `managerName` are the same for every viewer who can see the record. A colleague's record can therefore name a manager the viewer cannot open: GET by that id gives 404.
 - `search` matches name, email or position, ignoring case, as a substring. It does not match usernames, which would reveal them. Order: name.
-- PATCH leaves omitted fields unchanged. `null` is accepted only for `departmentId` and `managerId`. `updatedAt` always changes. HR and admins may PATCH their own record, except their role.
+- PATCH leaves omitted fields unchanged, except that the server sets a `fixed` manager (section 3, "Automatic manager"). `null` is accepted only for `managerId`; `departmentId` missing on create, or `null` or empty on either, gives 400 with "Department is required". `updatedAt` always changes.
+- POST, PATCH, deactivate and reactivate can also change `managerId` of other people in the department. The response has only the person themselves, so clients reload the list.
+- `position`, `departmentId` and `managerId` must fit together: section 3, "Department positions" and "Automatic manager". HR and admins may PATCH their own record, except their role.
 - `avatarVersion`, in basic and full records, is `null` without a picture. It is read-only here: PATCH and POST reject it as an unknown key. No JSON response contains image data.
 
 **Fetching a picture.** `GET /employees/:id/avatar?v=<avatarVersion>`. `v` is required, so that a URL always means the same bytes.
@@ -589,7 +663,7 @@ Create body. PATCH takes any of these fields except `temporaryPassword`:
   "email": "nina@example.com",
   "username": "nina",
   "role": "employee",
-  "position": "Designer",
+  "position": "Product Designer",
   "departmentId": "550e8400-e29b-41d4-a716-446655440010",
   "managerId": "550e8400-e29b-41d4-a716-446655440002",
   "hireDate": "2027-01-04",
@@ -604,10 +678,34 @@ Create body. PATCH takes any of these fields except `temporaryPassword`:
 |---|---|---|---|---|
 | GET `/departments` | - | | 200 `Department[]`, by name | |
 | POST `/departments` | `departments.manage` | `DepartmentInputSchema` | 201 `Department` | 409 `DEPARTMENT_NAME_TAKEN` |
-| PUT `/departments/:id` | `departments.manage` | `DepartmentInputSchema` | 200 `Department` | 404, 409 `DEPARTMENT_NAME_TAKEN` |
+| PUT `/departments/:id` | `departments.manage` | `DepartmentInputSchema` | 200 `Department` | 404, 409 `DEPARTMENT_NAME_TAKEN`, then 409 `POSITION_IN_USE` |
 | DELETE `/departments/:id` | `departments.manage` | | 204 | 404, 409 `DEPARTMENT_IN_USE` |
 
 A department is in use while any employee, active or not, belongs to it, or any announcement's audience names it.
+
+Body of POST and PUT. Both fields are required, `positions` may be `[]`, and PUT replaces the whole list:
+
+```json
+{ "name": "Engineering", "positions": ["Software Engineer", "QA Engineer"] }
+```
+
+`Department`:
+
+```json
+{
+  "data": {
+    "id": "550e8400-e29b-41d4-a716-446655440010",
+    "name": "Engineering",
+    "positions": ["QA Engineer", "Software Engineer"],
+    "employeeCount": 3
+  }
+}
+```
+
+- An invalid or repeated position gives 400 with the field `positions.<index>`, for example `positions.2`; a list that is too long gives the field `positions`.
+- Rules for removing and renaming positions: section 3, "Department positions".
+- A PUT with the stored name and the same positions, in any order, returns 200 without `mutate` or an audit entry.
+- Every signed-in user sees the positions of every department. They are titles only and do not say who holds them.
 
 ### 5.4 Leave
 
@@ -793,7 +891,20 @@ GET `/audit-log` (permission `audit.view`, query `AuditListQuerySchema`) returns
 }
 ```
 
-Every action in `AuditActionSchema` is written when it succeeds. A PATCH that changes the role writes `employee.role_changed` in addition to `employee.updated` (the latter only if other fields changed). `employee.updated` names the changed fields, such as `username`, not their values. Profile pictures use `employee.updated` too, like the phone number: `Updated Elena Garcia: profile picture` for a new one and `Updated Elena Garcia: profile picture removed`, with the person as actor and target. The entry contains neither image data nor the version. Deactivating writes only `employee.deactivated`, whose summary gives the number of requests it cancelled. For `auth.*` the target is the actor. The target of `leave.balance_adjusted` is the employee; otherwise it is the changed record. Only successful sign-ins are recorded, without saying whether the email or the username was used.
+Every action in `AuditActionSchema` is written when it succeeds. A PATCH that changes the role writes `employee.role_changed` in addition to `employee.updated` (the latter only if other fields changed). `employee.updated` names the changed fields, such as `username`, not their values. Profile pictures use `employee.updated` too, like the phone number: `Updated Elena Garcia: profile picture` for a new one and `Updated Elena Garcia: profile picture removed`, with the person as actor and target. The entry contains neither image data nor the version. For the person themselves, deactivating writes only `employee.deactivated`, whose summary gives the number of requests it cancelled, and reactivating only `employee.reactivated`. For `auth.*` the target is the actor. The target of `leave.balance_adjusted` is the employee; otherwise it is the changed record. Only successful sign-ins are recorded, without saying whether the email or the username was used.
+
+**Automatic managers.** If the server sets the manager of the person being edited, `managerId` is among the changed fields of their `employee.updated`. Everyone else who is pointed to a new manager gets an entry of their own after those of the change, in the order of the `employees` array: action `employee.updated`, the same actor and time, target that person, summary `Updated Sam Ortiz: managerId (follows the department)`.
+
+**Departments.** One entry per request; leave out the parts that do not apply:
+
+| Change | Summary |
+|---|---|
+| create | `Created department Legal; added positions: Counsel, Paralegal` |
+| rename | `Renamed a department to Legal Affairs` |
+| rename and positions | `Renamed a department to Legal Affairs; added positions: Counsel; removed positions: Clerk` |
+| positions only | `Updated department Legal; added positions: Counsel; removed positions: Clerk` |
+
+The lists are sorted ignoring case. A changed spelling appears as one added and one removed.
 
 ---
 
@@ -949,7 +1060,40 @@ The adjustment form is on another page:
 
 **Attendance.** Below the time card, history with "From" and "To" (default: current month to today) and, with more than one scope, a "View" select ("My records", "My team", "Everyone"). Columns Date, Employee (not for own), Time in, Time out, Worked, Notes. Times are `HH:mm` in the company zone, with "(+1 day)" when out is on a later date. Stale entries show "Missing time out", corrected ones "Corrected by <name>: <reason>". With `attendance.correct`: "Add entry", and "Correct" per row except your own, with "Employee" (add only), "Date in", "Time in", "Date out", "Time out", "Reason", converted by `zonedDateTimeToIso`. Send only changed times. Empty: "No attendance records in this period."
 
-**Employees.** "Search" (300 ms debounce), "Department" and, for `employees.manage`, "Status". Selecting a name opens dialog "Employee details". For `employees.manage`: "Add employee", and per row, only when `canManageRole`: "Edit", "Reset password", "Deactivate" or "Reactivate". Hide "Reset password" and "Deactivate" for yourself, and disable your own "Role" field. Form labels: "Name", "Email", "Username" (after "Email", `type="text"`, `autocomplete="off"`, `autocapitalize="none"`, `spellcheck="false"`), "Role" (`assignableRoles`), "Position", "Department", "Manager" (active, `canHaveReports`, not themselves; a `SubtitleSelect` with "position · department" under each name), "Hire date", "Phone", "Temporary password" (create and reset). Edit sends only changed fields. `USERNAME_TAKEN`, like `EMAIL_TAKEN`, shows its message in the `Alert` inside the dialog, which stays open with all values kept. Details show "Username" after "Email" when `access` is `full`, and nothing in its place when it is `basic`; the table has no username column. Details show balances and "Adjust balance" to those with the permission, except for yourself. Empty: "No employees match."
+**Employees.** "Search" (300 ms debounce), "Department" and, for `employees.manage`, "Status". Selecting a name opens dialog "Employee details". For `employees.manage`: "Add employee", and per row, only when `canManageRole`: "Edit", "Reset password", "Deactivate" or "Reactivate". Hide "Reset password" and "Deactivate" for yourself, and disable your own "Role" field. Form labels: "Name", "Email", "Username" (after "Email", `type="text"`, `autocomplete="off"`, `autocapitalize="none"`, `spellcheck="false"`), "Role" (`assignableRoles`), "Department", "Position", "Manager", "Hire date", "Phone", "Temporary password" (create and reset), in this order on screen and in the tab order. Edit sends only changed fields, and leaves unchanged ones out **before** validating, so that an older record without a department can still be edited. `USERNAME_TAKEN`, like `EMAIL_TAKEN`, shows its message in the `Alert` inside the dialog, which stays open with all values kept. Details show "Username" after "Email" when `access` is `full`, and nothing in its place when it is `basic`; the table has no username column. Details show balances and "Adjust balance" to those with the permission, except for yourself. Empty: "No employees match."
+
+The three dependent fields of the employee dialog. Hints are linked to their control with `aria-describedby`, together with the error if there is one:
+
+| Field | Situation | Behaviour |
+|---|---|---|
+| "Department" | always | `NativeSelect`, required, first option "Choose a department" (value `""`); there is no "None". Nothing chosen: "Department is required" |
+| "Position" | no department chosen | disabled `NativeSelect` with "Choose a department first". A stored position is shown instead |
+| | department chosen | first option "Choose a position", then only that department's positions. Nothing chosen: "Position is required" |
+| | the department has no positions | the hint "This department has no positions yet. Add them on the Departments page." |
+| | editing, and the stored position is not in the list | it stays an option and selected while the department is the stored one |
+| | the department changes | keep the position if the new one has it exactly, else clear it |
+| "Manager" | the people are not loaded | disabled, with the stored manager's name or "Loading...". Saving shows "The managers are not loaded yet" at the field and sends nothing. The existing "Retry" stays for a failed load |
+| | rule `fixed` | read-only `Input` with the name, and the hint "Set automatically: the only manager of this department." |
+| | rule `choice` | `SubtitleSelect` with only those people, and first the option "Choose a manager" (value `""`). Nothing chosen: "Manager is required", and nothing is sent. A stored manager outside the list counts as nothing chosen, so any edit of such a person requires a choice |
+| | rule `free` | as before: `SubtitleSelect` with "None" and everyone active with `canHaveReports`, other than the person |
+
+- Compute the rule with `managerRule` from the current values of "Role" and "Department" and the active people of `GET /employees` with `access: "full"`, on every render. `SubtitleSelect` always shows "position · department" under each name.
+- The form keeps the stored or last chosen manager as its value and derives what is shown: `fixed` gives that person, `choice` the value if it is in the list, else nothing, `free` the value. Going to another department and back therefore loses no choice.
+- Create sends the shown manager, or `null`. Edit sends it only when it differs from the stored one, also when `fixed`.
+- "Manager is required" is a check of the form only; `managerId: null` is valid in the schema. Show it together with the other field errors.
+- `INVALID_POSITION`, `DEPARTMENT_REQUIRED` and `INVALID_MANAGER` mean that someone else changed the department meanwhile. Show the message in the `Alert`, keep the values, and reload the departments and the people.
+
+**Departments.** The table has the columns "Name", "Positions" (separated by commas, wrapping; "None" when empty) and "Employees". The dialogs "Add department" and "Edit department" have:
+
+| Element | Requirement |
+|---|---|
+| "Name" | as before |
+| "Positions" | text input with the button "Add position" beside it. Enter in the input does the same as the button and does not submit the form |
+| Adding | check the list with the new entry against `PositionsSchema`; show its first message at the field ("Position is required", "This position is already in the list" and so on) and keep the text. On success append it, clear the input and the error, and keep focus in the input |
+| List | `<ul aria-label="Added positions">`, each entry with its name and a button with an `X` icon, the text "Remove" and `aria-label` such as "Remove QA Engineer". Empty: "No positions yet." After removing, focus goes to the input |
+| "Save" | text left in the input is added first, by the same check; if it is refused, nothing is sent. Blank text is ignored. Then validate with `DepartmentInputSchema`; errors of `positions.<index>` show at "Positions" |
+| Sending | always the whole list. On edit, an unchanged form closes without a request |
+| `POSITION_IN_USE` | the message in the `Alert`; the dialog stays open with its values |
 
 **Departments, holidays, announcements.** "Add department", "Add holiday", "Add announcement"; row buttons "Edit" and "Delete"; the delete confirmation is titled "Delete department?", "Delete holiday?" or "Delete announcement?" with "Delete" and "Cancel". Announcement fields: "Title", "Message", "Audience" ("Everyone", "Departments", "Roles") with checkbox groups, "Start date", "End date" (optional). With only `announcements.manageDepartment` the audience is fixed to the own department and shown as text; without a department, "Add announcement" is hidden. Empty: "No departments yet.", "No holidays for this year.", "No announcements."
 
@@ -999,7 +1143,10 @@ Drawing also drops the metadata of the original, such as the place where a photo
 - [ ] No request returns data the viewer's role may not see, checked on raw JSON (7.1)
 - [ ] Every permission in the matrix is enforced by the server for all four roles
 - [ ] Every account can sign in with its email or its username, ignoring case, and failures do not reveal which accounts exist
-- [ ] Version 1 and version 2 data files open with all their data; users of a version 1 file can sign in with their email and with the derived username
+- [ ] hr and admin can add and remove positions in the department dialog, and a position somebody holds cannot be removed
+- [ ] In the employee dialog a department is chosen first, "Position" offers only its positions, and the manager is filled in and locked when the department has exactly one
+- [ ] After every change, each active person with role `employee` in a department with exactly one manager reports to that manager
+- [ ] Version 1, 2 and 3 data files open with all their data, with positions for every department that has employees; users of a version 1 file can sign in with their email and with the derived username
 - [ ] Every role can upload, change and remove their own profile picture, and nobody can change another person's
 - [ ] The new picture appears on My profile and in the sidebar without a page reload, and in the directory and details of other people when they next load them
 - [ ] A picture is served only to a signed-in viewer who may see the person, also when the browser already has a copy; no JSON response or audit entry contains image data
@@ -1023,7 +1170,7 @@ Split tests into independent files; Vitest runs them in parallel. API tests use 
 `server/tests/redaction.test.ts`, on the raw JSON text, using distinctive leave reasons:
 
 - An employee sees a department colleague's approved leave as `absence` with exactly the keys of `CalendarAbsenceSchema`, and the reason, the type and the request id appear nowhere. A colleague's pending, rejected or cancelled leave does not appear at all. Leave in another department does not appear.
-- A manager sees direct reports' pending and approved leave in full, also in another department, but a non-report in the own department as `absence`.
+- A manager sees direct reports' pending and approved leave in full, also in another department, but a non-report in the own department as `absence`. Both still occur: a report elsewhere is a person whose department has no manager, and a non-report in the own department is someone who chose the other of two managers, or a manager or hr person. Besides the fixtures, build each once through the API: create a department without managers and an employee in it who reports to Marco; and add a second manager to Engineering, then choose that one for Ben.
 - hr and admin see everything. `scope=company` gives 403 to manager and employee, as do `team` and `company` on leave and attendance lists for an employee.
 - A colleague's request gives 404 on GET, decide (as manager) and cancel. `/employees` gives other people's username, phone, role, hire date only with `access: "full"`, and searching for a username that differs from the name, email and position finds nothing.
 - **Employee list:** an employee gets exactly the active people of their own department, themselves and any manager in it included, their own manager, also from another department, and every active hr and admin, also from other departments and without one. Missing are: an employee of another department or without one, a manager of another department who is not their own, their manager's manager if neither hr, admin nor in the department, and a deactivated colleague.
@@ -1044,19 +1191,24 @@ Split tests into independent files; Vitest runs them in parallel. API tests use 
 | `avatar.test.ts`, serving | the three headers and `nosniff`; `If-None-Match` gives 304 without a body, but 401 when signed out and 404 after the person is deactivated; HEAD; missing or invalid `v` 400; unknown person, no picture and other `v` 404 with their codes; 404s carry `no-store`; a colleague (basic) may see it; a deactivated person's picture only with `employees.manage`; `avatarVersion` in list, details and `/auth/me` |
 | `avatar.test.ts`, audit | one `employee.updated` entry per upload and removal, with the summaries of 5.8 and without the version or image data |
 | `avatarStore.test.ts` | temporary directory: write, reopen, read; file name and place; a missing file reads as `null` and can be removed; a failed write leaves no `.tmp`; `removeUnusedAvatars` deletes old unused `.jpg` and `.tmp` files, and keeps used, recent and differently named files, and all files when there are no employees; a missing directory is fine |
-| `schemas.test.ts` | shared schemas and date helpers: leap days, time zones around midnight, `zonedDateTimeToIso` across a daylight saving change, half days, `leaveConflicts`, the role matrix, `UsernameSchema` (1, 2, 30 and 31 characters, "@", spaces, leading `.`, upper case) |
+| `schemas.test.ts` | shared schemas and date helpers: leap days, time zones around midnight, `zonedDateTimeToIso` across a daylight saving change, half days, `leaveConflicts`, the role matrix, `UsernameSchema` (1, 2, 30 and 31 characters, "@", spaces, leading `.`, upper case), `PositionsSchema`, `managerRule` (each kind, the person themselves, inactive managers, hr and admin in the department, no department) |
 | `auth.test.ts` | login by email and by username, each in mixed case; cookie attributes, logout, throttle and `Retry-After`; same answer for unknown email, unknown username, wrong and inactive; forced password change; bootstrap admin with the default and a given username |
 | `auth.test.ts`, throttle | after 3 failures by email and 2 by username, the right password gives 401 `INVALID_CREDENTIALS` by either name, not 429; the sixth attempt with one identifier gives 429, for a known and an unknown one alike; success clears the counters of both names; another account from the same IP is not affected |
 | `employees.test.ts` | CRUD, search, every account rule, `USERNAME_TAKEN` on create and PATCH (other case, inactive owner), keeping your own username, login with a changed username, cycle of length 1, 2 and 3 |
-| `organization.test.ts` | departments and holidays CRUD and conflicts |
+| `employees.test.ts`, positions | create and PATCH with a position of another department, another letter case, only the department changed, and both changed to a valid pair; `departmentId` null, empty and missing give 400; `DEPARTMENT_REQUIRED` for a person without a department; PATCH of the phone, and of the stored position and department unchanged, accepted for an older record |
+| `managers.test.ts`, the person | `fixed`: other id and `null` refused on POST and PATCH, omitted in PATCH is set, for a new department and for a change to role employee; `choice`: `null` and outsiders refused, a stored outsider survives a phone PATCH and is refused after a department change; `free`: `null`, and a manager from another department; roles manager, hr and admin stay `free` |
+| `managers.test.ts`, everyone else | a manager created, moved in, moved out, promoted, demoted, deactivated and reactivated; only active people with role employee in the affected departments move, with `updatedAt` and one audit entry each; nothing moves with several or none left; replacing a manager: refused alone, allowed once a second one is there, refused while the second one reports to the first; a refused change leaves everyone untouched; reactivating an employee with one, several and no department managers |
+| `organization.test.ts` | departments and holidays CRUD and conflicts; positions sorted, trimmed, repeated in another case, blank, 50 and 51; `POSITION_IN_USE` for active and inactive holders and for a change of letter case, but not for a holder in another department; a PUT with the same positions in another order writes no audit entry; the audit summaries of 5.8 |
 | `leave.test.ts` | day counts, each filing error, reserve and return of days, recount on approval, year limits, no self-approval, second decision 409, 10 parallel requests cannot overdraw |
 | `calendar.test.ts` | range edges, order, default scopes, dated and undated announcements |
 | `announcements.test.ts` | audiences, manager limited to own department and own posts |
 | `attendance.test.ts` | server time only, second time-in 409, parallel time-ins create one entry, past midnight, stale entry, several entries, corrections and overlap |
 | `dashboard.test.ts`, `audit.test.ts` | per role; no secrets or reasons in the audit log; paging |
 | `http.test.ts` | one test per general error code; 415 without a content type; OPTIONS 404; HEAD; unknown route 404 signed out; logging without the query; 500 hides the message (silence `console.error`) |
-| `jsonFileDataStore.test.ts` | temporary directory; reopen keeps data; 50 parallel changes; a throwing change alters nothing; invalid file rejected and left untouched; version 1 upgrade: the examples of section 3, the length limit with a suffix, same result on a second open, file unchanged by `open` and version 3 after the first change; version 2 upgrade: everything kept, `avatarVersion: null` for each employee, inactive ones included, file unchanged by `open` and version 3 after the first change; invalid version 1 or 2 file, version 2 file without usernames, version 3 file without `avatarVersion` or with one that is not a UUID, and unknown version (4) rejected and left untouched |
-| `seed.test.ts` | seeded data passes the database schema; refuses to overwrite and to run in production; `--force` removes the old pictures from the store |
+| `jsonFileDataStore.test.ts` | temporary directory; reopen keeps data; 50 parallel changes; a throwing change alters nothing; invalid file rejected and left untouched; version 1 upgrade: the examples of section 3, the length limit with a suffix, same result on a second open, file unchanged by `open` and version 4 after the first change; version 2 upgrade: everything else kept, `avatarVersion: null` for each employee, inactive ones included, file unchanged by `open` and version 4 after the first change; version 3 upgrade: positions of active and inactive people, spellings that differ by case, a department without employees, an employee without a department; exactly one, several and no managers, an inactive person and a hand-made loop left alone, `updatedAt` kept, no audit entry, file unchanged by `open`; invalid version 1, 2 or 3 file, version 2 file without usernames, version 3 file without `avatarVersion` or with one that is not a UUID, or with `positions`, version 4 file without `positions`, and unknown version (5) rejected and left untouched |
+| `seed.test.ts` | seeded data passes the database schema; every position is in its department's list and every active employee follows `managerRule`; Sofia, not Marco, sees Priya's leave in full; refuses to overwrite and to run in production; `--force` removes the old pictures from the store |
+
+**Fixtures in `helpers/world.ts`.** Priya (Sales, reports to Marco) and Colin (Engineering, reports to Sofia) do not follow the automatic manager. Keep them: they are inserted directly, as an older file or a hand-edited one could contain them, and visibility reads only the stored `managerId`. Say so in their comments. Any PATCH of theirs, and any change of the managers of their department, can point them to its manager, so tests of the rule itself use people created through the API. Give both departments the positions "Staff" and "Analyst".
 
 ### 7.3 Client
 
@@ -1069,7 +1221,9 @@ One file per page plus `http.test.ts` (every row of the failure table, the empty
 - Leave: field errors send nothing; approve and reject; reject needs a note; buttons follow `canDecide` and `canCancel`.
 - Leave, "All requests": the tab exists for hr and admin only; for manager and employee `?tab=all` shows My requests and sends no `scope=company` request. Filters request the right URL. The viewer's own requests are left out. Only rows with `canCancel` have the button. "Keep request" sends nothing; "Cancel request" sends one POST, reloads with the same filters and shows "Leave request cancelled."; a 409 stays inside the dialog. Morning and afternoon requests of one person on one date have different button names.
 - Sign in: an email and a username are both sent as `identifier`; empty fields send nothing; the field has `autocomplete="username"`.
-- Employees: the "Manager" options show position and department, only the position without a department; choosing by mouse and by keyboard; Escape closes the open list and not the dialog; create sends `username`; an edit that changes only the username sends only that; `USERNAME_TAKEN` keeps the dialog open with its values; details show "Username" for a full record and not for a basic one. My profile shows the own username.
+- Employees, dependent fields: the field order; "Position" disabled until a department is chosen, then with only its positions; a new department clears a position it lacks and keeps one it has; the hint without positions; an older position stays selectable, and an older record without a department can have its phone changed; errors for a missing department and position. "Manager": filled in and read-only with one department manager, a required choice with several, free with none and for other roles, recomputed when "Department" or "Role" changes, and a stored manager outside the choice must be replaced. Edit sends only changed fields, including an automatic manager that changed. Nothing is sent while the people are not loaded.
+- Departments: adding by button and by Enter, which sends nothing; duplicate in another case, blank and too long show the message at the field; "Remove QA Engineer" removes it and focus goes to the input; text left in the input is sent; a refused one sends nothing; `POSITION_IN_USE` keeps the dialog open; the "Positions" column, "None" included.
+- Employees: in a free choice, the "Manager" options show position and department, only the position without a department; choosing by mouse and by keyboard; Escape closes the open list and not the dialog; create sends `username`; an edit that changes only the username sends only that; `USERNAME_TAKEN` keeps the dialog open with its values; details show "Username" for a full record and not for a basic one. My profile shows the own username.
 - Avatar: initials for one, two and three words; with a version, the exact `src` and an empty `alt`; `fireEvent.error` shows the initials, and a new version tries the image again. In the directory and the details dialog, people with and without a picture; the name button keeps its name.
 - My profile: the latest 5 requests, balances and colleagues with the manager first; a block that fails to load leaves the others; "Manage your account" and "Back to profile" switch between the regions and the settings.
 - Profile picture (mock `@/lib/avatarImage`, keeping the real `AvatarImageError`): "Upload picture" or "Change picture", and "Remove picture" only with a picture; choosing a file sends one PUT with the mocked base64, shows the status text and changes the image on the page and in the sidebar; both buttons are disabled while pending; an `AvatarImageError` shows its message and sends nothing; `INVALID_IMAGE` shows its message and keeps the old picture; "Keep picture" sends nothing; "Remove" sends one DELETE, shows the initials and moves focus to the `h1`; a failed DELETE stays in the dialog. `user.upload` skips files that `accept` excludes, so use `fireEvent.change` for those.
@@ -1681,7 +1835,7 @@ Client variables, read by `vite.config.ts`: `CLIENT_PORT` (5180), `CLIENT_PREVIE
 
 ### First admin
 
-On start, if there is **no active admin** and the bootstrap variables are set, create one with position "Administrator", no department or manager, hired today and `mustChangePassword: true`. Log the email and username, never the password. If the email or the username is already used, log which variable to change and exit with code 1. If an active admin exists, ignore the variables. With neither an admin nor the variables, log a warning that names them and start anyway. This creation writes no audit entry.
+On start, if there is **no active admin** and the bootstrap variables are set, create one with position "Administrator", no department or manager (the only way a new record has no department), hired today and `mustChangePassword: true`. Log the email and username, never the password. If the email or the username is already used, log which variable to change and exit with code 1. If an active admin exists, ignore the variables. With neither an admin nor the variables, log a warning that names them and start anyway. This creation writes no audit entry.
 
 ### Demo data
 
@@ -1698,13 +1852,21 @@ Sign in with the username or the email. All demo passwords are `DemoPass123!`, w
 | `manager` | `manager@example.com` | Marco Cruz | manager | Engineering | Ada Santos |
 | `employee` | `employee@example.com` | Elena Garcia | employee | Engineering | Marco Cruz |
 | `ben` | `ben@example.com` | Ben Tan | employee | Engineering | Marco Cruz |
-| `priya` | `priya@example.com` | Priya Shah | employee | Sales | Marco Cruz |
+| `priya` | `priya@example.com` | Priya Shah | employee | Sales | Sofia Lim |
 | `sofia` | `sofia@example.com` | Sofia Lim | manager | Sales | Ada Santos |
 | `sam` | `sam@example.com` | Sam Ortiz | employee | Sales | Sofia Lim |
 | `former` | `former@example.com` | Felix Former | employee, inactive | Sales | Sofia Lim |
 
+Positions, those that nobody holds in italics:
+
+| Department | Positions |
+|---|---|
+| Engineering | *DevOps Engineer*, Engineering Manager, *Product Designer*, QA Engineer, Software Engineer |
+| People Operations | HR Specialist, HRIS Administrator, *Recruiter* |
+| Sales | Account Executive, Sales Manager, *Sales Representative*, Solutions Engineer |
+
 Dates are relative to the day of seeding, on working days, and obey the leave rules. If a date would cross into another year, move the request so that it stays within one.
 
-- **Leave:** approved vacation for Ben covering today or the next working day; pending vacation for Elena and pending sick leave for Priya; approved leave for Sam next week; one rejected with a note; one half day. This shows every calendar difference: Elena sees Ben only as "On leave", Marco sees Ben, Elena and Priya in full.
+- **Leave:** approved vacation for Ben covering today or the next working day; pending vacation for Elena and pending sick leave for Priya; approved leave for Sam next week; one rejected with a note; one half day. This shows every calendar difference: Elena sees Ben only as "On leave", Marco sees Ben and Elena in full, Sofia sees Priya and Sam.
 - **Holidays:** New Year's Day, Labor Day (May 1) and Christmas Day of this and next year. **Announcements:** one for everyone with dates, one for Engineering, one for the roles manager and hr, one without dates.
 - **Attendance:** closed entries for the last five working days for Marco, Elena, Ben and Sam, and one stale entry for Sam.
