@@ -49,7 +49,7 @@ export function AdjustBalanceForm({
   return (
     <section className="space-y-3 border-t pt-4">
       <h3 className="font-semibold">Adjust balance</h3>
-      <p role="status" className="text-sm font-medium text-green-800 empty:hidden">
+      <p role="status" className="text-sm font-medium text-success-strong empty:hidden">
         {message}
       </p>
       <Form onSubmit={submit} submitLabel="Save" pending={pending} error={error}>

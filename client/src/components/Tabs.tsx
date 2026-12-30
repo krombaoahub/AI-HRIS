@@ -54,7 +54,7 @@ export function Tabs({
             className={cn(
               'border-b-2 px-4 py-2 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
               tab.id === selected
-                ? 'border-primary'
+                ? 'border-primary text-primary'
                 : 'border-transparent text-muted-foreground',
             )}
           >

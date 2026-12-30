@@ -112,7 +112,7 @@ export function EntryDialog({
       onClose={close}
     >
       <Form onSubmit={submit} submitLabel="Save" pending={pending} error={error}>
-        {errors.form && <p className="text-sm text-destructive">{errors.form}</p>}
+        {errors.form && <p className="text-sm text-destructive-strong">{errors.form}</p>}
         {!entry && (
           <EmployeeField
             value={values.employeeId}

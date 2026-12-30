@@ -52,7 +52,7 @@ export function TimeCard({
             </Button>
           </div>
           {attendance.staleCount > 0 && (
-            <p className="rounded-md border border-amber-700 bg-amber-100 px-3 py-2 text-sm text-amber-900">
+            <p className="rounded-md border border-warning bg-warning-subtle px-3 py-2 text-sm text-warning-strong">
               You have an entry without a time out. Ask HR to correct it.
             </p>
           )}

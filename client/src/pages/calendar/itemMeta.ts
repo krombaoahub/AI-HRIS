@@ -4,10 +4,10 @@ import { LEAVE_TYPE_LABELS } from '@/labels';
 import { halfDaySuffix } from '@/lib/format';
 
 export const KIND_STYLES: Record<CalendarItem['kind'], { icon: LucideIcon; className: string }> = {
-  holiday: { icon: Flag, className: 'border-red-700 bg-red-100 text-red-900' },
-  announcement: { icon: Megaphone, className: 'border-blue-700 bg-blue-100 text-blue-900' },
-  leave: { icon: CalendarCheck, className: 'border-green-700 bg-green-100 text-green-900' },
-  absence: { icon: UserMinus, className: 'border-gray-600 bg-gray-100 text-gray-900' },
+  holiday: { icon: Flag, className: 'border-destructive bg-destructive-subtle text-destructive-strong' },
+  announcement: { icon: Megaphone, className: 'border-primary bg-primary/10 text-foreground' },
+  leave: { icon: CalendarCheck, className: 'border-success bg-success-subtle text-success-strong' },
+  absence: { icon: UserMinus, className: 'border-input bg-muted text-foreground' },
 };
 
 export function itemLabel(item: CalendarItem): string {

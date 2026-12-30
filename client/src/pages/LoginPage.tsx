@@ -35,7 +35,7 @@ export function LoginPage() {
     <AuthShell>
       <PageHeading title="Sign in" />
       {state.reason === 'ended' && (
-        <p role="status" className="rounded-md border border-amber-700 bg-amber-100 px-3 py-2 text-sm text-amber-900">
+        <p role="status" className="rounded-md border border-warning bg-warning-subtle px-3 py-2 text-sm text-warning-strong">
           Your session has ended. Please sign in again.
         </p>
       )}

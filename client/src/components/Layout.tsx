@@ -21,20 +21,20 @@ export function Layout() {
   const onSignOut = () => void run(signOut);
 
   return (
-    <div className="min-h-screen bg-muted/40 lg:flex">
+    <div className="min-h-screen bg-background lg:flex">
       <a
         href="#content"
-        className="sr-only z-50 rounded-md bg-background px-4 py-2 focus:not-sr-only focus:absolute focus:left-2 focus:top-2"
+        className="sr-only z-50 rounded-md bg-card px-4 py-2 focus:not-sr-only focus:absolute focus:left-2 focus:top-2"
       >
         Skip to content
       </a>
-      <aside className="sticky top-0 hidden h-screen w-64 shrink-0 flex-col gap-6 overflow-y-auto border-r bg-background p-4 lg:flex">
+      <aside className="sticky top-0 hidden h-screen w-64 shrink-0 flex-col gap-6 overflow-y-auto border-r bg-card p-4 lg:flex">
         <Brand />
         <div className="flex-1">
           <SidebarContent onSignOut={onSignOut} signingOut={pending} />
         </div>
       </aside>
-      <header className="flex items-center justify-between border-b bg-background p-3 lg:hidden">
+      <header className="flex items-center justify-between border-b bg-card p-3 lg:hidden">
         <Brand />
         <MobileMenu>
           {(close) => (

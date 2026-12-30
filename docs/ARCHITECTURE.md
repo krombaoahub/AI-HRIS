@@ -82,7 +82,7 @@ Every code other than `VALIDATION_ERROR` has an empty `details` array and the fi
 | CSRF | `SameSite=Strict`, plus POST, PUT and PATCH **always** need `Content-Type: application/json`, even when the body is `{}`. A cross-origin page cannot send that, or a DELETE, without a preflight, and there are no CORS headers to allow one. This also covers other ports on `localhost`, which `SameSite` does not. No CSRF token is needed |
 | Login throttle | in memory, 5 failures within 15 minutes, counted from the first failure; details below. The same limit applies to `change-password`, per employee. Cap the map at 10,000 keys, dropping expired and then oldest ones |
 | Login failure | unknown email, unknown username, wrong password and deactivated account give the same `INVALID_CREDENTIALS`. Without a usable account, still run scrypt against a dummy hash |
-| Secrets | hashes, tokens and passwords never appear in responses, logs or the audit log. Nothing is kept in `localStorage` |
+| Secrets | hashes, tokens and passwords never appear in responses, logs or the audit log. Only the theme choice (`hris-theme`) is kept in `localStorage` |
 
 **Login by email or username.** `identifier` is trimmed and lower-cased by `LoginSchema`, then compared with both `email` and `username`. Usernames never contain "@" and emails always do, so at most one employee matches. Each attempt uses two counters, both per IP:
 
@@ -784,7 +784,7 @@ Sidebar `<nav aria-label="Main">` with links and icons; `aria-current="page"` on
 - **Dialogs.** Radix `Dialog` for forms, `AlertDialog` for confirmations; the title is the accessible name and there is always a description. While pending, Escape, overlay and "Close" are ignored and all buttons are disabled. `AlertDialogAction` needs `event.preventDefault()`. Opened from state, so handle `onCloseAutoFocus`: return focus to the opening button, or to the `h1` if it is gone. Form state starts fresh on each open. No closing animations.
 - **Not found on change** (a `*_NOT_FOUND` code): close the dialog, show the message in a page `Alert`, reload.
 - **Tables** scroll inside their own container (`overflow-x-auto`, focusable, labelled). Pages work from 360 px wide without horizontal page scrolling.
-- **Accessibility.** WCAG AA contrast. `ring-2 ring-ring ring-offset-2` on `:focus-visible`. Icons from `lucide-react`, always `aria-hidden="true"`; every button has text. Colour is never the only cue. Long text wraps (`[overflow-wrap:anywhere]`), message bodies keep line breaks. `prefers-reduced-motion` turns animations off. Light theme only. Never use `dangerouslySetInnerHTML`.
+- **Accessibility.** WCAG AA contrast. `ring-2 ring-ring ring-offset-2` on `:focus-visible`. Icons from `lucide-react`, always `aria-hidden="true"`; every button has text. Colour is never the only cue. Long text wraps (`[overflow-wrap:anywhere]`), message bodies keep line breaks. `prefers-reduced-motion` turns animations off. Light and dark themes: `ThemeToggle` sets the `dark` class on `<html>`; until the user chooses, the system setting applies. Never use `dangerouslySetInnerHTML`.
 - Row buttons have visible text such as "Edit" and an `aria-label` that names the record: "Edit Ben Tan".
 
 Labels in `labels.ts`: roles "Admin", "HR", "Manager", "Employee"; leave types "Vacation", "Sick", "Emergency", "Unpaid"; leave statuses "Pending", "Approved", "Rejected", "Cancelled"; day parts "Full day", "Morning", "Afternoon"; employee statuses "Active", "Inactive"; attendance states "Not timed in", "Working", "Finished for today".
@@ -1295,6 +1295,11 @@ module.exports = {
 
 ```js
 const token = (name) => `hsl(var(--${name}))`;
+const status = (name) => ({
+  DEFAULT: token(name),
+  subtle: token(`${name}-subtle`),
+  strong: token(`${name}-strong`),
+});
 const pair = (name) => ({ DEFAULT: token(name), foreground: token(`${name}-foreground`) });
 
 /** @type {import('tailwindcss').Config} */
@@ -1309,14 +1314,17 @@ module.exports = {
         ring: token('ring'),
         background: token('background'),
         foreground: token('foreground'),
-        primary: pair('primary'),
+        primary: { ...pair('primary'), hover: token('primary-hover') },
         secondary: pair('secondary'),
-        destructive: pair('destructive'),
+        success: status('success'),
+        warning: status('warning'),
+        destructive: { ...pair('destructive'), ...status('destructive') },
         muted: pair('muted'),
         accent: pair('accent'),
         popover: pair('popover'),
         card: pair('card'),
       },
+      ringOffsetColor: { DEFAULT: token('background') },
       borderRadius: {
         lg: 'var(--radius)',
         md: 'calc(var(--radius) - 2px)',
@@ -1328,7 +1336,7 @@ module.exports = {
 };
 ```
 
-Tailwind finds classes by scanning source text, so write class names in full. Never build them from parts, as in `badge-${status}`. For the calendar colours use Tailwind's own palette with dark text on a light background, for example `bg-green-100 text-green-900 border-green-700`.
+Tailwind finds classes by scanning source text, so write class names in full. Never build them from parts, as in `badge-${status}`. Use the theme tokens, not Tailwind's own colours, so that both themes work without `dark:` variants. Statuses have three shades: `success`, `warning` and `destructive` for borders, `-subtle` for fills, and `-strong` for text and solid buttons, for example `border-success bg-success-subtle text-success-strong`. The page is `bg-background`; panels, fields and dialogs are `bg-card` or `bg-popover`.
 
 `client/src/styles.css`
 
@@ -1339,26 +1347,78 @@ Tailwind finds classes by scanning source text, so write class names in full. Ne
 
 @layer base {
   :root {
-    --background: 0 0% 100%;
-    --foreground: 0 0% 3.9%;
+    /* Surfaces */
+    --background: 210 40% 98%;
+    --foreground: 222 47% 11%;
     --card: 0 0% 100%;
-    --card-foreground: 0 0% 3.9%;
+    --card-foreground: 222 47% 11%;
     --popover: 0 0% 100%;
-    --popover-foreground: 0 0% 3.9%;
-    --primary: 0 0% 9%;
-    --primary-foreground: 0 0% 98%;
-    --secondary: 0 0% 96.1%;
-    --secondary-foreground: 0 0% 9%;
-    --muted: 0 0% 96.1%;
-    --muted-foreground: 0 0% 40%; /* stock 45.1% */
-    --accent: 0 0% 96.1%;
-    --accent-foreground: 0 0% 9%;
-    --destructive: 0 73.7% 41.8%; /* stock 0 84.2% 60.2% */
-    --destructive-foreground: 0 0% 98%;
-    --border: 0 0% 89.8%;
-    --input: 0 0% 53%; /* stock 89.8% */
-    --ring: 0 0% 3.9%;
+    --popover-foreground: 222 47% 11%;
+    --muted: 210 40% 96%;
+    --muted-foreground: 215 16% 47%;
+    --accent: 210 40% 96%;
+    --accent-foreground: 222 47% 11%;
+
+    /* Brand */
+    --primary: 221 83% 53%;
+    --primary-hover: 224 76% 48%;
+    --primary-foreground: 210 40% 98%;
+    --secondary: 210 40% 96%;
+    --secondary-foreground: 222 47% 11%;
+
+    /* Lines */
+    --border: 214 32% 91%;
+    --input: 215 16% 55%; /* darker than --border: field outlines need 3:1 */
+    --ring: 221 83% 53%;
+
+    /* Statuses: base for borders, subtle for fills, strong for text and solid buttons */
+    --success: 160 84% 39%;
+    --success-subtle: 152 81% 96%;
+    --success-strong: 163 94% 24%;
+    --warning: 38 92% 50%;
+    --warning-subtle: 48 100% 96%;
+    --warning-strong: 26 90% 37%;
+    --destructive: 0 84% 60%;
+    --destructive-subtle: 0 86% 97%;
+    --destructive-strong: 0 72% 45%;
+    --destructive-foreground: 210 40% 98%; /* on strong */
+
     --radius: 0.5rem;
+  }
+
+  .dark {
+    color-scheme: dark;
+    --background: 222 47% 7%;
+    --foreground: 210 40% 98%;
+    --card: 222 47% 11%;
+    --card-foreground: 210 40% 98%;
+    --popover: 222 47% 11%;
+    --popover-foreground: 210 40% 98%;
+    --muted: 217 33% 17%;
+    --muted-foreground: 215 20% 65%;
+    --accent: 217 33% 17%;
+    --accent-foreground: 210 40% 98%;
+
+    --primary: 217 91% 60%;
+    --primary-hover: 213 94% 68%;
+    --primary-foreground: 222 47% 11%;
+    --secondary: 217 33% 17%;
+    --secondary-foreground: 210 40% 98%;
+
+    --border: 217 33% 17%;
+    --input: 215 16% 47%;
+    --ring: 217 91% 60%;
+
+    --success: 158 64% 52%;
+    --success-subtle: 163 88% 12%;
+    --success-strong: 158 64% 52%;
+    --warning: 43 96% 56%;
+    --warning-subtle: 32 81% 14%;
+    --warning-strong: 43 96% 56%;
+    --destructive: 0 91% 71%;
+    --destructive-subtle: 0 63% 15%;
+    --destructive-strong: 0 91% 71%;
+    --destructive-foreground: 222 47% 11%;
   }
 
   * {
@@ -1381,7 +1441,7 @@ Tailwind finds classes by scanning source text, so write class names in full. Ne
 }
 ```
 
-Three tokens are darker than stock because the stock values miss WCAG AA.
+The base status shades miss WCAG AA as light-mode text, so never use them for text. `--input` is darker than `--border` so that field outlines reach 3:1.
 
 `client/src/lib/utils.ts`
 

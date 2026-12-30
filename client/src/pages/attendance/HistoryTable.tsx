@@ -49,7 +49,7 @@ export function HistoryTable({
               {entry.workedMinutes === null ? '-' : formatMinutes(entry.workedMinutes)}
             </td>
             <td className="[overflow-wrap:anywhere]">
-              {entry.isStale && <p className="font-medium text-amber-800">Missing time out</p>}
+              {entry.isStale && <p className="font-medium text-warning-strong">Missing time out</p>}
               {entry.correction && (
                 <p>
                   Corrected by {entry.correction.byName}: {entry.correction.reason}

@@ -5,6 +5,21 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>HRIS</title>
     <link rel="icon" href="data:," />
+    <script>
+      // Before first paint, so that dark mode does not flash white. See src/hooks/useTheme.ts.
+      (function () {
+        var stored = null;
+        try {
+          stored = localStorage.getItem('hris-theme');
+        } catch (error) {
+          // Storage can be blocked: use the system setting.
+        }
+        var dark =
+          stored === 'dark' ||
+          (stored !== 'light' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+        document.documentElement.classList.toggle('dark', dark);
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>
