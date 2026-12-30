@@ -4,6 +4,7 @@ import {
   NAME_MAX_LENGTH,
   PasswordSchema,
   requiredText,
+  UsernameSchema,
 } from '@app/shared';
 import path from 'path';
 import { z } from 'zod';
@@ -32,11 +33,13 @@ const EnvSchema = z.object({
   BOOTSTRAP_ADMIN_NAME: requiredText('Name', NAME_MAX_LENGTH).optional(),
   BOOTSTRAP_ADMIN_EMAIL: EmailSchema.optional(),
   BOOTSTRAP_ADMIN_PASSWORD: PasswordSchema.optional(),
+  BOOTSTRAP_ADMIN_USERNAME: UsernameSchema.default('admin'),
 });
 
 export interface BootstrapAdmin {
   name: string;
   email: string;
+  username: string;
   password: string;
 }
 
@@ -83,6 +86,9 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
       values.COMPANY_TIMEZONE ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
     sessionTtlMs: values.SESSION_TTL_HOURS * 3_600_000,
     cookieSecure: values.COOKIE_SECURE,
-    bootstrapAdmin: name && email && password ? { name, email, password } : undefined,
+    bootstrapAdmin:
+      name && email && password
+        ? { name, email, username: values.BOOTSTRAP_ADMIN_USERNAME, password }
+        : undefined,
   };
 }

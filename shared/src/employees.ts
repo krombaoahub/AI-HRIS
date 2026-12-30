@@ -14,6 +14,22 @@ export const EmailSchema = z
   .max(254, 'Email is too long')
   .email('Must be a valid email address');
 
+export const USERNAME_MIN_LENGTH = 2;
+export const USERNAME_MAX_LENGTH = 30;
+
+/** Never contains "@", so a username cannot be mistaken for an email address. */
+export const UsernameSchema = z
+  .string()
+  .trim()
+  .toLowerCase()
+  .min(1, 'Username is required')
+  .min(USERNAME_MIN_LENGTH, `Username must be at least ${USERNAME_MIN_LENGTH} characters`)
+  .max(USERNAME_MAX_LENGTH, `Username must be at most ${USERNAME_MAX_LENGTH} characters`)
+  .regex(
+    /^[a-z0-9][a-z0-9._-]*$/,
+    'Username may contain only letters, digits and . _ - and must start with a letter or digit',
+  );
+
 export const PasswordSchema = z
   .string()
   .min(PASSWORD_MIN_LENGTH, `Password must be at least ${PASSWORD_MIN_LENGTH} characters`)
@@ -51,6 +67,8 @@ export const FullEmployeeSchema = z
   .object({
     access: z.literal('full'),
     ...directoryFields,
+    /** A login identifier, so it is not part of the basic record. */
+    username: z.string(),
     role: RoleSchema,
     status: EmployeeStatusSchema,
     hireDate: IsoDateSchema,
@@ -71,6 +89,7 @@ const writableFields = z
   .object({
     name: requiredText('Name', NAME_MAX_LENGTH),
     email: EmailSchema,
+    username: UsernameSchema,
     role: RoleSchema,
     position: requiredText('Position', NAME_MAX_LENGTH),
     departmentId: IdSchema.nullable(),

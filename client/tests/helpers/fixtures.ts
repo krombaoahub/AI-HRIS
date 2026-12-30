@@ -46,6 +46,7 @@ export function employee(role: Role, changes: Partial<FullEmployee> = {}): FullE
     id: uuid(n),
     name,
     email: `${role}@example.com`,
+    username: role,
     position: 'Staff',
     departmentId: ENGINEERING.id,
     departmentName: ENGINEERING.name,

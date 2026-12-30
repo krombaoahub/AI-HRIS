@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { createApp } from '../src/app';
 import { DatabaseSchema, emptyDatabase } from '../src/repositories/dataStore';
 import { MemoryDataStore } from '../src/repositories/memoryDataStore';
-import { SEED_EMAILS } from '../src/services/seedData';
+import { SEED_ACCOUNTS } from '../src/services/seedData';
 import { DEMO_PASSWORD, seedDatabase } from '../src/services/seedService';
 import request from 'supertest';
 
@@ -30,7 +30,10 @@ describe('seed', () => {
   ])('produces valid data that obeys the leave rules on %s', async (at) => {
     const db = (await seeded(at)).read();
     expect(() => DatabaseSchema.parse(db)).not.toThrow();
-    expect(db.employees.map((item) => item.email)).toEqual(SEED_EMAILS);
+    expect(db.employees.map(({ username, email }) => ({ username, email }))).toEqual(SEED_ACCOUNTS);
+    expect(db.employees.map((item) => item.username)).toEqual(
+      ['admin', 'hr', 'manager', 'employee', 'ben', 'priya', 'sofia', 'sam', 'former'],
+    );
     expect(db.employees).toHaveLength(9);
     for (const leave of db.leaveRequests) {
       expect(leave.startDate.slice(0, 4)).toBe(leave.endDate.slice(0, 4));
@@ -58,11 +61,17 @@ describe('seed', () => {
       scryptCost: 1024,
       now: () => new Date(at),
     });
+    for (const identifier of ['admin', 'HR', 'hr@example.com', 'manager', 'employee']) {
+      const reply = await request(app)
+        .post('/api/v1/auth/login')
+        .send({ identifier, password: DEMO_PASSWORD });
+      expect([identifier, reply.status]).toEqual([identifier, 200]);
+    }
     const calendarOf = async (email: string): Promise<string> => {
       const agent = request.agent(app);
       const login = await agent
         .post('/api/v1/auth/login')
-        .send({ email, password: DEMO_PASSWORD });
+        .send({ identifier: email, password: DEMO_PASSWORD });
       expect(login.status).toBe(200);
       const reply = await agent.get('/api/v1/calendar?from=2026-12-28&to=2027-02-28');
       return reply.text;

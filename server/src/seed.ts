@@ -1,6 +1,6 @@
 import { loadConfig } from './config';
 import { JsonFileDataStore } from './repositories/jsonFileDataStore';
-import { SEED_EMAILS } from './services/seedData';
+import { SEED_ACCOUNTS } from './services/seedData';
 import { DEMO_PASSWORD, seedDatabase } from './services/seedService';
 
 async function main(): Promise<void> {
@@ -13,7 +13,8 @@ async function main(): Promise<void> {
   });
   console.log(`Seeded demo data into ${config.dataFile}`);
   console.log(`Password for every demo account: ${DEMO_PASSWORD}`);
-  SEED_EMAILS.forEach((email) => console.log(`  ${email}`));
+  console.log('Sign in with the username or the email:');
+  SEED_ACCOUNTS.forEach(({ username, email }) => console.log(`  ${username.padEnd(10)}${email}`));
 }
 
 main().catch((error: unknown) => {

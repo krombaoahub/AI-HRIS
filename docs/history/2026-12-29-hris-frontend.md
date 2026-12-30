@@ -85,3 +85,30 @@ npm 6 reports `Unsupported engine` for `node-releases@2.0.71` (data used by auto
 | `zod` 3.23.8 | high | GHSA-mrhx-c7xc-m3w5 | memory exhaustion validating oversized collections |
 
 Exposure here appears low (a reading of the code, not a test of the advisories): the app uses no SSR or data router; its only redirect target from outside a constant is the path saved in history state before sign-in, which must start with a single `/`; route patterns are fixed and match in the user's own browser. The zod advisory matters more for the server, which validates untrusted input, than for the client.
+
+## Follow-up: sign in with email or username
+
+**Date:** 2026-12-29
+
+### Changes
+
+- `client/src/pages/LoginPage.tsx`: the field is "Email or username" (`type="text"`, `autocomplete="username"`, `autocapitalize="none"`, `spellcheck="false"`) and is sent as `identifier`.
+- `client/src/pages/employees/employeeForm.ts`, `EmployeeFields.tsx`: "Username" after "Email" when creating and editing; an edit sends it only when changed. `USERNAME_TAKEN` uses the existing alert inside the dialog.
+- `client/src/pages/employees/employeeDetails.ts`: "Username" after "Email" for full records only, which covers the details dialog and My profile.
+- `client/src/pages/leave/AllRequests.tsx`: the cancel button name ends with the day part for half days.
+- `client/tests/`: `auth`, `employees`, `profile`, `leave` and `helpers/fixtures.ts`. Existing assertions were changed only where the contract changed (field label, `identifier`, error message).
+
+### Rationale
+
+Follows the contract change for login by email or username (sections 4 to 7 of `docs/ARCHITECTURE.md`).
+
+### Validation performed
+
+Node 14.21.3, npm 6.14.18:
+
+- `npm ci`: exit 0.
+- `npm run typecheck` (`tsc --noEmit`): exit 0.
+- `npm test`: exit 0, 13 files, 93 tests passed.
+- `npm run build`: exit 0.
+
+No run against a real server.

@@ -16,11 +16,14 @@ export interface SessionState {
 }
 
 export class AuthService {
-  private readonly loginThrottle: LoginThrottle;
+  /** Login limits, both per IP: by what was typed, and by the account it names. */
+  private readonly identifierThrottle: LoginThrottle;
+  private readonly accountThrottle: LoginThrottle;
   private dummyHash: Promise<string> | undefined;
 
   constructor(private readonly ctx: ServiceContext) {
-    this.loginThrottle = new LoginThrottle(ctx.now);
+    this.identifierThrottle = new LoginThrottle(ctx.now);
+    this.accountThrottle = new LoginThrottle(ctx.now);
     this.dummyHash = this.createDummyHash();
   }
 
@@ -44,21 +47,29 @@ export class AuthService {
     ip: string,
     previousToken: string | undefined,
   ): Promise<{ token: string; user: CurrentUser }> {
-    const key = `${ip}\n${dto.email}`;
-    this.loginThrottle.attempt(key);
+    const keyOf = (value: string): string => `${ip}\n${value}`;
+    // Refused before the account is looked up, so an unknown identifier behaves the same.
+    this.identifierThrottle.attempt(keyOf(dto.identifier));
 
-    const found = this.ctx.store.read().employees.find((item) => item.email === dto.email);
+    const found = this.ctx.store
+      .read()
+      .employees.find(
+        (item) => item.email === dto.identifier || item.username === dto.identifier,
+      );
     const usable = found?.status === 'active' ? found : undefined;
+    // A full account limit fails like a wrong password: a 429 would link email and username.
+    const account =
+      usable && this.accountThrottle.tryAttempt(keyOf(usable.id)) ? usable : undefined;
     // Always run scrypt once, so timing does not show whether the account exists.
-    const hash = usable ? usable.passwordHash : await this.getDummyHash();
+    const hash = account ? account.passwordHash : await this.getDummyHash();
     const matches = await verifyPassword(dto.password, hash);
-    if (!usable || !matches) throw new AppError('INVALID_CREDENTIALS');
+    if (!account || !matches) throw new AppError('INVALID_CREDENTIALS');
 
     const token = createSessionToken();
     const previousHash = previousToken ? hashSessionToken(previousToken) : undefined;
-    const user = await this.ctx.store.mutate((draft) => {
+    const { user, names } = await this.ctx.store.mutate((draft) => {
       // Deactivation or a password reset may have happened while scrypt ran.
-      const employee = draft.employees.find((item) => item.id === usable.id);
+      const employee = draft.employees.find((item) => item.id === account.id);
       if (employee?.status !== 'active' || employee.passwordHash !== hash) {
         throw new AppError('INVALID_CREDENTIALS');
       }
@@ -80,9 +91,13 @@ export class AuthService {
         employee.id,
         `${employee.name} signed in`,
       );
-      return this.toCurrentUser(draft, employee);
+      return {
+        user: this.toCurrentUser(draft, employee),
+        names: [employee.email, employee.username],
+      };
     });
-    this.loginThrottle.clear(key);
+    this.accountThrottle.clear(keyOf(account.id));
+    names.forEach((name) => this.identifierThrottle.clear(keyOf(name)));
     return { token, user };
   }
 

@@ -9,10 +9,16 @@ import { ResourceView } from '@/components/ResourceView';
 import { Button } from '@/components/ui/button';
 import { useDialogs } from '@/hooks/useDialogs';
 import { useResource } from '@/hooks/useResource';
-import { LEAVE_TYPE_LABELS } from '@/labels';
+import { DAY_PART_LABELS, LEAVE_TYPE_LABELS } from '@/labels';
 import { formatDate, formatDateRange } from '@/lib/format';
 import { AllRequestsFilters } from './AllRequestsFilters';
 import { LeaveRow } from './LeaveRow';
+
+/** Ends with the day part of a half day: one person can have two requests on the same date. */
+function cancelLabel({ employeeName, type, startDate, dayPart }: LeaveRequest) {
+  const label = `Cancel request of ${employeeName}, ${LEAVE_TYPE_LABELS[type]}, ${formatDate(startDate)}`;
+  return dayPart === 'full' ? label : `${label}, ${DAY_PART_LABELS[dayPart]}`;
+}
 
 /** Everyone else's requests, so that they can be cancelled. */
 export function AllRequests() {
@@ -58,7 +64,7 @@ export function AllRequests() {
                     <Button
                       variant="outline"
                       size="sm"
-                      aria-label={`Cancel request of ${request.employeeName}, ${LEAVE_TYPE_LABELS[request.type]}, ${formatDate(request.startDate)}`}
+                      aria-label={cancelLabel(request)}
                       onClick={() => dialogs.open(request)}
                     >
                       Cancel request

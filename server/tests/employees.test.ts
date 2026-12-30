@@ -5,6 +5,7 @@ import {
   data,
   ENGINEERING,
   IDS,
+  PASSWORD,
   SALES,
   UNKNOWN_ID,
   type Who,
@@ -14,6 +15,7 @@ import {
 const input = {
   name: 'Nina New',
   email: 'Nina@Example.com',
+  username: 'Nina.N',
   role: 'employee',
   position: 'Analyst',
   departmentId: ENGINEERING,
@@ -34,7 +36,7 @@ describe('employees', () => {
     const created = FullEmployeeSchema.parse(reply.body.data);
     expect(created).toMatchObject({ email: 'nina@example.com', managerName: 'Marco Cruz' });
     const login = await world.call(null, 'post', '/auth/login', {
-      email: 'nina@example.com',
+      identifier: 'nina@example.com',
       password: input.temporaryPassword,
     });
     expect((login.body.data as { mustChangePassword: boolean }).mustChangePassword).toBe(true);
@@ -58,8 +60,17 @@ describe('employees', () => {
     const world = await createWorld();
     const create = (values: object) =>
       world.call('admin', 'post', '/employees', { ...input, ...values });
+    // Usernames of inactive accounts stay taken.
+    await world.call('hr', 'post', `/employees/${IDS.colin}/deactivate`);
     const cases: [object, number, string][] = [
       [{ email: 'BEN@example.com' }, 409, 'EMAIL_TAKEN'],
+      [{ email: 'ben@example.com', username: 'ben' }, 409, 'EMAIL_TAKEN'],
+      [{ username: ' BEN ' }, 409, 'USERNAME_TAKEN'],
+      [{ username: 'colin' }, 409, 'USERNAME_TAKEN'],
+      [{ username: 'ben', departmentId: UNKNOWN_ID }, 409, 'USERNAME_TAKEN'],
+      [{ username: 'a' }, 400, 'VALIDATION_ERROR'],
+      [{ username: 'nina@example.com' }, 400, 'VALIDATION_ERROR'],
+      [{ username: undefined }, 400, 'VALIDATION_ERROR'],
       [{ departmentId: UNKNOWN_ID }, 404, 'DEPARTMENT_NOT_FOUND'],
       [{ managerId: UNKNOWN_ID }, 409, 'INVALID_MANAGER'],
       [{ managerId: IDS.ben }, 409, 'INVALID_MANAGER'],
@@ -74,6 +85,29 @@ describe('employees', () => {
     );
     expect((await patch(world, IDS.ben, {})).body.code).toBe('VALIDATION_ERROR');
     expect((await patch(world, IDS.ben, { email: 'ben@example.com' })).status).toBe(200);
+  });
+
+  it('keeps usernames unique and signs in with a changed one', async () => {
+    const world = await createWorld();
+    const signIn = (identifier: string) =>
+      world.call(null, 'post', '/auth/login', { identifier, password: PASSWORD });
+    for (const username of ['PRIYA', 'HR']) {
+      expect((await patch(world, IDS.ben, { username })).body.code).toBe('USERNAME_TAKEN');
+    }
+    await world.call('hr', 'post', `/employees/${IDS.colin}/deactivate`);
+    expect((await patch(world, IDS.ben, { username: 'Colin' })).body.code).toBe('USERNAME_TAKEN');
+    expect((await patch(world, IDS.ben, { username: 'Ben' })).status).toBe(200);
+
+    const changed = await patch(world, IDS.ben, { username: ' Benjie ' });
+    expect(FullEmployeeSchema.parse(changed.body.data).username).toBe('benjie');
+    expect((await world.call('ben', 'get', '/auth/me')).status).toBe(200);
+    expect((await signIn('ben')).status).toBe(401);
+    expect((await signIn('BENJIE')).status).toBe(200);
+    expect((await patch(world, IDS.hr, { username: 'hana' }, 'hr')).status).toBe(200);
+
+    const audit = world.store.read().auditLog;
+    expect(audit.map((item) => item.summary)).toContain('Updated Ben Tan: username');
+    expect(JSON.stringify(audit)).not.toMatch(/benjie|hana/);
   });
 
   it('refuses reporting cycles of length one, two and three', async () => {

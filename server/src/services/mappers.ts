@@ -47,6 +47,7 @@ export function toFullEmployee(db: Readonly<Database>, employee: EmployeeRecord)
   return {
     ...toBasicEmployee(db, employee),
     access: 'full',
+    username: employee.username,
     role: employee.role,
     status: employee.status,
     hireDate: employee.hireDate,

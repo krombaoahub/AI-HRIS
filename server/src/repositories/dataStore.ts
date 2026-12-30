@@ -9,6 +9,7 @@ import {
   LeaveStatusSchema,
   LeaveTypeSchema,
   RoleSchema,
+  UsernameSchema,
 } from '@app/shared';
 import { z } from 'zod';
 
@@ -24,6 +25,7 @@ const EmployeeRecordSchema = z
     id,
     name: z.string(),
     email: z.string(),
+    username: UsernameSchema,
     passwordHash: z.string(),
     mustChangePassword: z.boolean(),
     role: RoleSchema,
@@ -125,7 +127,7 @@ const AuditRecordSchema = z
 
 export const DatabaseSchema = z
   .object({
-    version: z.literal(1),
+    version: z.literal(2),
     employees: z.array(EmployeeRecordSchema),
     sessions: z.array(SessionRecordSchema),
     departments: z.array(DepartmentRecordSchema),
@@ -138,7 +140,14 @@ export const DatabaseSchema = z
   })
   .strict();
 
+/** The format before usernames, read only to upgrade it. */
+export const DatabaseV1Schema = DatabaseSchema.extend({
+  version: z.literal(1),
+  employees: z.array(EmployeeRecordSchema.omit({ username: true })),
+});
+
 export type Database = z.infer<typeof DatabaseSchema>;
+export type DatabaseV1 = z.infer<typeof DatabaseV1Schema>;
 export type EmployeeRecord = z.infer<typeof EmployeeRecordSchema>;
 export type SessionRecord = z.infer<typeof SessionRecordSchema>;
 export type DepartmentRecord = z.infer<typeof DepartmentRecordSchema>;
@@ -157,7 +166,7 @@ export interface DataStore {
 
 export function emptyDatabase(): Database {
   return {
-    version: 1,
+    version: 2,
     employees: [],
     sessions: [],
     departments: [],

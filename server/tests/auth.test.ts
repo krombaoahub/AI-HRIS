@@ -1,5 +1,7 @@
 import { CurrentUserSchema } from '@app/shared';
+import request from 'supertest';
 import { describe, expect, it } from 'vitest';
+import { createApp } from '../src/app';
 import { loadConfig } from '../src/config';
 import { emptyDatabase } from '../src/repositories/dataStore';
 import { MemoryDataStore } from '../src/repositories/memoryDataStore';
@@ -7,8 +9,8 @@ import { bootstrapAdmin } from '../src/services/bootstrapService';
 import { hashPassword, verifyPassword } from '../src/utils/password';
 import { COST, createWorld, IDS, PASSWORD, type Reply, type World } from './helpers/world';
 
-const login = (world: World, email: string, password = PASSWORD): Promise<Reply> =>
-  world.call(null, 'post', '/auth/login', { email, password });
+const login = (world: World, identifier: string, password = PASSWORD): Promise<Reply> =>
+  world.call(null, 'post', '/auth/login', { identifier, password });
 
 const tokenOf = (reply: Reply): string =>
   /hris_session=([0-9a-f]{64})/.exec(String(reply.headers['set-cookie']))?.[1] ?? '';
@@ -40,6 +42,32 @@ describe('login', () => {
     expect((await world.call({ token: tokenOf(reply) }, 'get', '/auth/me')).status).toBe(200);
   });
 
+  it.each(['employee@example.com', ' EMPLOYEE@Example.com ', 'employee', '  EmPloYee '])(
+    'accepts the email or the username: "%s"',
+    async (identifier) => {
+      const world = await createWorld();
+      const reply = await login(world, identifier);
+      expect(reply.status).toBe(200);
+      const { user } = CurrentUserSchema.parse(reply.body.data);
+      expect([user.id, user.username]).toEqual([IDS.employee, 'employee']);
+      const audit = world.store.read().auditLog;
+      expect(audit.map((item) => item.summary)).toEqual(['Elena Garcia signed in']);
+    },
+  );
+
+  it('does not check the format of the identifier, only its presence and length', async () => {
+    const world = await createWorld();
+    expect((await login(world, 'not@an@email')).body.code).toBe('INVALID_CREDENTIALS');
+    for (const identifier of ['   ', 'a'.repeat(255)]) {
+      expect((await login(world, identifier)).body.code).toBe('VALIDATION_ERROR');
+    }
+    const old = await world.call(null, 'post', '/auth/login', {
+      email: 'employee@example.com',
+      password: PASSWORD,
+    });
+    expect([old.status, old.body.code]).toEqual([400, 'VALIDATION_ERROR']);
+  });
+
   it('marks the cookie Secure when configured, and clears it with the same attributes', async () => {
     const world = await createWorld({ cookieSecure: true });
     expect(String((await login(world, 'hr@example.com')).headers['set-cookie'])).toContain('Secure');
@@ -53,7 +81,7 @@ describe('login', () => {
   it('replaces a session sent along and never reuses its token', async () => {
     const world = await createWorld();
     const reply = await world.call('employee', 'post', '/auth/login', {
-      email: 'employee@example.com',
+      identifier: 'employee@example.com',
       password: PASSWORD,
     });
     expect(tokenOf(reply)).not.toBe(world.tokens.employee);
@@ -76,6 +104,9 @@ describe('login', () => {
     await world.call('hr', 'post', `/employees/${IDS.ben}/deactivate`);
     const replies = [
       await login(world, 'nobody@example.com'),
+      await login(world, 'nobody'),
+      await login(world, 'employee', 'wrong password'),
+      await login(world, 'ben'),
       await login(world, 'employee@example.com', 'wrong password'),
       await login(world, 'ben@example.com'),
     ];
@@ -115,6 +146,96 @@ describe('login', () => {
       for (let index = 0; index < 4; index += 1) await login(world, 'hr@example.com', 'wrong');
       expect((await login(world, 'hr@example.com')).status).toBe(200);
     }
+  });
+});
+
+describe('login throttle across email and username', () => {
+  const EMAIL = 'employee@example.com';
+  const rejected = [401, 'INVALID_CREDENTIALS'];
+  const refused = [429, 'TOO_MANY_ATTEMPTS'];
+  const outcome = (reply: Reply): [number, string | undefined] => [reply.status, reply.body.code];
+  const fail = async (world: World, identifier: string, times: number): Promise<void> => {
+    for (let index = 0; index < times; index += 1) {
+      expect(outcome(await login(world, identifier, 'wrong'))).toEqual(rejected);
+    }
+  };
+  const advance = (world: World, ms: number): void => {
+    world.clock.now = new Date(world.clock.now.getTime() + ms);
+  };
+
+  it('gives one account five password checks however the names are mixed', async () => {
+    const world = await createWorld();
+    await fail(world, EMAIL, 3);
+    await fail(world, 'Employee', 2);
+    for (const identifier of [EMAIL, 'employee']) {
+      const reply = await login(world, identifier);
+      expect(outcome(reply)).toEqual(rejected);
+      expect(reply.headers['retry-after']).toBeUndefined();
+      expect(reply.headers['set-cookie']).toBeUndefined();
+    }
+    expect((await login(world, 'ben')).status).toBe(200);
+    advance(world, 15 * 60_000);
+    expect((await login(world, 'employee')).status).toBe(200);
+  });
+
+  it('does not reveal by a 429 that two names belong together', async () => {
+    const world = await createWorld();
+    await fail(world, EMAIL, 5);
+    expect(outcome(await login(world, EMAIL))).toEqual(refused);
+    // The other name of the account behaves like a name that does not exist.
+    for (let index = 0; index < 5; index += 1) {
+      expect(outcome(await login(world, 'employee'))).toEqual(rejected);
+      expect(outcome(await login(world, 'nobody'))).toEqual(rejected);
+    }
+    for (const identifier of ['employee', 'nobody']) {
+      const sixth = await login(world, identifier);
+      expect(outcome(sixth)).toEqual(refused);
+      expect(sixth.headers['retry-after']).toBe('900');
+    }
+  });
+
+  it.each(['employee', EMAIL, 'nobody', 'nobody@example.com'])(
+    'refuses the sixth attempt with %s',
+    async (identifier) => {
+      const world = await createWorld();
+      await fail(world, identifier, 5);
+      expect(outcome(await login(world, identifier))).toEqual(refused);
+    },
+  );
+
+  it('does not count refused attempts against the account', async () => {
+    const world = await createWorld();
+    await fail(world, EMAIL, 5);
+    advance(world, 10 * 60_000);
+    for (let index = 0; index < 5; index += 1) {
+      expect(outcome(await login(world, EMAIL))).toEqual(refused);
+    }
+    // Had those counted, the account would still be full after its own window.
+    advance(world, 5 * 60_000);
+    expect((await login(world, EMAIL)).status).toBe(200);
+  });
+
+  it.each(['employee', EMAIL])('clears both names on success by %s', async (identifier) => {
+    const world = await createWorld();
+    await fail(world, EMAIL, 2);
+    await fail(world, 'employee', 2);
+    expect((await login(world, identifier)).status).toBe(200);
+    // Four more by one name fit only if its counter and the account's were both cleared.
+    await fail(world, EMAIL, 4);
+    expect((await login(world, EMAIL)).status).toBe(200);
+    await fail(world, 'employee', 4);
+    expect((await login(world, 'employee')).status).toBe(200);
+  });
+
+  it('holds against parallel guesses by both names', async () => {
+    const world = await createWorld();
+    const replies = await Promise.all(
+      Array.from({ length: 10 }, (_, index) =>
+        login(world, index % 2 ? 'employee' : EMAIL, index < 5 ? 'wrong' : PASSWORD),
+      ),
+    );
+    // Only the first five reach the real hash; the right password comes too late.
+    expect(replies.map(outcome)).toEqual(Array.from({ length: 10 }, () => rejected));
   });
 });
 
@@ -171,7 +292,12 @@ describe('profile', () => {
 });
 
 describe('first admin and configuration', () => {
-  const admin = { name: 'Root', email: 'root@example.com', password: 'Bootstrap-Pass-1' };
+  const admin = {
+    name: 'Root',
+    email: 'root@example.com',
+    username: 'root',
+    password: 'Bootstrap-Pass-1',
+  };
   const options = { admin, companyTimeZone: 'Asia/Manila', scryptCost: COST };
 
   it('creates one only when there is no active admin', async () => {
@@ -197,6 +323,40 @@ describe('first admin and configuration', () => {
     ).rejects.toThrow(/already used/);
   });
 
+  it('fails when the username is taken', async () => {
+    const world = await createWorld();
+    await world.store.mutate((draft) => {
+      draft.employees.find((item) => item.id === IDS.admin)!.status = 'inactive';
+    });
+    const before = world.store.read().employees.length;
+    await expect(
+      bootstrapAdmin(world.store, { ...options, admin: { ...admin, username: 'hr' } }),
+    ).rejects.toThrow(/BOOTSTRAP_ADMIN_USERNAME is already used/);
+    expect(world.store.read().employees).toHaveLength(before);
+  });
+
+  it.each([
+    [undefined, 'admin'],
+    [' Root.Admin ', 'root.admin'],
+  ])('signs the bootstrap admin in, given the username %s', async (given, username) => {
+    const config = loadConfig({
+      BOOTSTRAP_ADMIN_NAME: admin.name,
+      BOOTSTRAP_ADMIN_EMAIL: admin.email,
+      BOOTSTRAP_ADMIN_PASSWORD: admin.password,
+      BOOTSTRAP_ADMIN_USERNAME: given,
+    });
+    const store = new MemoryDataStore(emptyDatabase());
+    await bootstrapAdmin(store, { ...options, admin: config.bootstrapAdmin });
+    expect(store.read().employees[0].username).toBe(username);
+    const app = createApp({ store, companyTimeZone: 'Asia/Manila', scryptCost: COST });
+    for (const identifier of [username, admin.email]) {
+      const reply = await request(app)
+        .post('/api/v1/auth/login')
+        .send({ identifier, password: admin.password });
+      expect(reply.status).toBe(200);
+    }
+  });
+
   it('reads defaults and rejects bad values without printing them', () => {
     expect(loadConfig({})).toMatchObject({
       port: 4100,
@@ -208,6 +368,10 @@ describe('first admin and configuration', () => {
     expect(() => loadConfig({ COMPANY_TIMEZONE: 'Mars/Base' })).toThrow(/COMPANY_TIMEZONE/);
     expect(() => loadConfig({ COOKIE_SECURE: 'yes' })).toThrow(/COOKIE_SECURE/);
     expect(() => loadConfig({ BOOTSTRAP_ADMIN_NAME: 'Root' })).toThrow(/all of/);
+    expect(() => loadConfig({ BOOTSTRAP_ADMIN_USERNAME: 'a@b' })).toThrow(
+      /BOOTSTRAP_ADMIN_USERNAME/,
+    );
+    expect(loadConfig({ BOOTSTRAP_ADMIN_USERNAME: 'root' }).bootstrapAdmin).toBeUndefined();
     let message = '';
     try {
       loadConfig({ BOOTSTRAP_ADMIN_PASSWORD: 'short' });
