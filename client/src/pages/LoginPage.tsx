@@ -20,7 +20,7 @@ function returnPath(state: unknown): string {
 export function LoginPage() {
   const { state, signIn } = useAuth();
   const location = useLocation();
-  const { values, errors, set, validate } = useForm({ email: '', password: '' });
+  const { values, errors, set, validate } = useForm({ identifier: '', password: '' });
   const { pending, error, run } = useSubmit();
 
   if (state.status === 'loading' || state.status === 'error') return <SessionScreen />;
@@ -40,14 +40,16 @@ export function LoginPage() {
         </p>
       )}
       <Form onSubmit={submit} submitLabel="Sign in" pending={pending} error={error}>
-        <Field label="Email" error={errors.email}>
+        <Field label="Email or username" error={errors.identifier}>
           {(props) => (
             <Input
               {...props}
-              type="email"
+              type="text"
               autoComplete="username"
-              value={values.email}
-              onChange={(event) => set('email', event.target.value)}
+              autoCapitalize="none"
+              spellCheck={false}
+              value={values.identifier}
+              onChange={(event) => set('identifier', event.target.value)}
             />
           )}
         </Field>
