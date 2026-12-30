@@ -805,7 +805,7 @@ Every action in `AuditActionSchema` is written when it succeeds. A PATCH that ch
 | `/announcements` | "Announcements" | - | list; CRUD by `canManage` |
 | `/holidays` | "Holidays" | - | list by year; CRUD |
 | `/audit-log` | "Audit log" | `audit.view` | table, action filter, paging |
-| `/profile` | "My profile" (in the user area) | - | own record, profile picture, phone, change password |
+| `/profile` | "My profile" (in the user area) | - | own record, recent leave, balances, colleagues; `?view=account`: profile picture, phone, change password |
 
 A page the role may not use shows `h1` "No access" and "You do not have permission to view this page." An unknown path shows `h1` "Page not found". Signed out, every path goes to `/login` and returns to the requested in-app path afterwards.
 
@@ -864,7 +864,7 @@ Sidebar `<nav aria-label="Main">` with links and icons; `aria-current="page"` on
 ```ts
 interface AvatarProps {
   person: Pick<Employee, 'id' | 'name' | 'avatarVersion'>;
-  size?: 'sm' | 'md' | 'lg';   // 32, 40 and 96 px; default 'sm'
+  size?: 'sm' | 'md' | 'lg' | 'xl';   // 32, 40, 96 and 160 px; default 'sm'
   className?: string;
 }
 ```
@@ -879,6 +879,8 @@ interface AvatarProps {
 | Sidebar user area | `md` | left of name and role; the box and texts wrap within the sidebar |
 | Employee table | `sm` | in the "Name" cell, before the name button |
 | "Employee details" dialog | `lg` | above the details |
+| My profile, header | `xl` | overlaps the banner, above the name |
+| My profile, "Works with" | `sm` | before the name of each colleague |
 | My profile, "Profile picture" | `lg` | above the buttons |
 
 Labels in `labels.ts`: roles "Admin", "HR", "Manager", "Employee"; leave types "Vacation", "Sick", "Emergency", "Unpaid"; leave statuses "Pending", "Approved", "Rejected", "Cancelled"; day parts "Full day", "Morning", "Afternoon"; employee statuses "Active", "Inactive"; attendance states "Not timed in", "Working", "Finished for today".
@@ -940,9 +942,17 @@ The adjustment form is on another page:
 
 **Departments, holidays, announcements.** "Add department", "Add holiday", "Add announcement"; row buttons "Edit" and "Delete"; the delete confirmation is titled "Delete department?", "Delete holiday?" or "Delete announcement?" with "Delete" and "Cancel". Announcement fields: "Title", "Message", "Audience" ("Everyone", "Departments", "Roles") with checkbox groups, "Start date", "End date" (optional). With only `announcements.manageDepartment` the audience is fixed to the own department and shown as text; without a department, "Add announcement" is hidden. Empty: "No departments yet.", "No holidays for this year.", "No announcements."
 
-**Profile.** Own record, including "Username" (read-only here), form "Phone" with "Save", and the change-password form: "Current password", "New password", "Confirm new password" (checked in the client only), button "Change password". Use the right `autocomplete` values.
+**Profile.** A decorative banner across the page, the `xl` picture overlapping it, and the own name as `h1`. Below the name: the link "Manage your account", then a card with the own record, read-only, in the groups "About" and "Contact" (including "Username"). Beside it, or below it on narrow screens, three regions that load independently:
 
-**Profile picture**, a `Section` "Profile picture" above "Contact":
+| Region | Content |
+|---|---|
+| "Recent leave" | the 5 latest own requests (`scope=mine`) by `createdAt`, with type, days, dates and status; link "View all leave requests". Empty: "You have no leave requests yet." |
+| "Leave balances" | `BalanceList` for the current year |
+| "Works with" | at most 8 active people from `GET /employees`: the own manager first, then direct reports and people of the same department; link "View all employees". Empty: "Nobody is in your team yet." |
+
+"Manage your account" opens `/profile?view=account`, which shows the settings instead of the three regions; the link becomes "Back to profile". Below `lg` the record is hidden there, so that the settings follow the link. Settings: the picture, form "Phone" with "Save", and the change-password form: "Current password", "New password", "Confirm new password" (checked in the client only), button "Change password". Use the right `autocomplete` values.
+
+**Profile picture**, a `Section` "Profile picture", the first of the account settings:
 
 | Element | Requirement |
 |---|---|
@@ -1043,6 +1053,7 @@ One file per page plus `http.test.ts` (every row of the failure table, the empty
 - Sign in: an email and a username are both sent as `identifier`; empty fields send nothing; the field has `autocomplete="username"`.
 - Employees: create sends `username`; an edit that changes only the username sends only that; `USERNAME_TAKEN` keeps the dialog open with its values; details show "Username" for a full record and not for a basic one. My profile shows the own username.
 - Avatar: initials for one, two and three words; with a version, the exact `src` and an empty `alt`; `fireEvent.error` shows the initials, and a new version tries the image again. In the directory and the details dialog, people with and without a picture; the name button keeps its name.
+- My profile: the latest 5 requests, balances and colleagues with the manager first; a block that fails to load leaves the others; "Manage your account" and "Back to profile" switch between the regions and the settings.
 - Profile picture (mock `@/lib/avatarImage`, keeping the real `AvatarImageError`): "Upload picture" or "Change picture", and "Remove picture" only with a picture; choosing a file sends one PUT with the mocked base64, shows the status text and changes the image on the page and in the sidebar; both buttons are disabled while pending; an `AvatarImageError` shows its message and sends nothing; `INVALID_IMAGE` shows its message and keeps the old picture; "Keep picture" sends nothing; "Remove" sends one DELETE, shows the initials and moves focus to the `h1`; a failed DELETE stays in the dialog. `user.upload` skips files that `accept` excludes, so use `fireEvent.change` for those.
 - `avatarImage.test.ts`: the messages for a wrong type and a file that is too large, before anything is decoded. With stubs for `Image`, object URLs and the canvas: the centred crop of a landscape and a portrait picture, the lower quality steps, the message for an unreadable file, and the URL revoked on success and failure.
 - Time card: each state, stale notice, 409 reloads.
