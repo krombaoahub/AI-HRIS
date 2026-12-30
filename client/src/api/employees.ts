@@ -6,7 +6,7 @@ import {
   type UpdateEmployeeDTO,
 } from '@app/shared';
 import { z } from 'zod';
-import { request, requestNoContent } from './http';
+import { buildUrl, request, requestNoContent } from './http';
 
 export interface EmployeeFilters {
   search?: string;
@@ -16,6 +16,9 @@ export interface EmployeeFilters {
 
 export const listEmployees = ({ search, departmentId, status }: EmployeeFilters = {}) =>
   request(z.array(EmployeeSchema), '/employees', { query: { search, departmentId, status } });
+/** For `<img>`: the picture is loaded by the browser, not by `request`. */
+export const avatarUrl = (id: string, avatarVersion: string) =>
+  buildUrl(`/employees/${id}/avatar`, { v: avatarVersion });
 export const createEmployee = (body: CreateEmployeeDTO) =>
   request(FullEmployeeSchema, '/employees', { method: 'POST', body });
 export const updateEmployee = (id: string, body: UpdateEmployeeDTO) =>

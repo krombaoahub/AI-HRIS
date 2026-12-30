@@ -18,6 +18,7 @@ const ben = BasicEmployeeSchema.parse({
   departmentName: ENGINEERING.name,
   managerId: null,
   managerName: null,
+  avatarVersion: null,
 });
 
 function asHr() {
