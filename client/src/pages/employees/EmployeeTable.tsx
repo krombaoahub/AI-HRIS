@@ -45,7 +45,7 @@ export function EmployeeTable({
       </thead>
       <tbody>
         {employees.map((employee) => (
-          <tr key={employee.id}>
+          <tr key={employee.id} className="[&>td]:!align-middle">
             <td>
               <div className="flex items-center gap-2">
                 <Avatar person={employee} />

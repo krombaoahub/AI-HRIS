@@ -1509,6 +1509,7 @@ Tailwind finds classes by scanning source text, so write class names in full. Ne
 
 @layer base {
   :root {
+    color-scheme: light;
     /* Surfaces */
     --background: 210 40% 98%;
     --foreground: 222 47% 11%;

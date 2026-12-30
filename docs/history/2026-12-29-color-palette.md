@@ -34,4 +34,4 @@
 - `vitest run`: pass, 14 files, 99 tests
 - `vite build`: pass
 - Contrast ratios computed for text, fills and field outlines in both themes
-- Not yet checked in a browser
+- Chrome screenshots of the built app in both themes. This led to `color-scheme: light` on `:root`: the scrollbar followed a dark system setting in light mode
