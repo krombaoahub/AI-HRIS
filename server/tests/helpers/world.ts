@@ -109,6 +109,7 @@ export async function createWorld(overrides: Partial<AppDependencies> = {}) {
       id: IDS[who],
       name,
       email: `${who}@example.com`,
+      username: who === 'hr' ? 'userhr' : who,
       passwordHash,
       mustChangePassword: false,
       role,

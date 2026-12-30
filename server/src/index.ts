@@ -28,7 +28,9 @@ async function main(): Promise<void> {
     admin,
     companyTimeZone: config.companyTimeZone,
   });
-  if (result === 'created' && admin) console.log(`Created the first admin: ${admin.email}`);
+  if (result === 'created' && admin) {
+    console.log(`Created the first admin: ${admin.email} (username ${admin.username})`);
+  }
   if (result === 'missing') {
     console.warn(
       'Warning: there is no active admin. Set BOOTSTRAP_ADMIN_NAME, BOOTSTRAP_ADMIN_EMAIL and BOOTSTRAP_ADMIN_PASSWORD, or run the seed.',

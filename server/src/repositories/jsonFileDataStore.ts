@@ -1,7 +1,9 @@
 import { promises as fs } from 'fs';
 import path from 'path';
+import { ZodError } from 'zod';
 import { DatabaseSchema, emptyDatabase, type Database } from './dataStore';
 import { MemoryDataStore } from './memoryDataStore';
+import { isVersion1, upgradeVersion1 } from './upgrade';
 
 const RENAME_RETRIES = 5;
 const RETRY_STEP_MS = 20;
@@ -36,13 +38,16 @@ function parseDatabase(content: string): Database {
     // The parser's message may quote file content, so it is not repeated.
     throw new Error('The data file is not valid JSON');
   }
-  const result = DatabaseSchema.safeParse(json);
-  if (result.success) return result.data;
-  const problems = result.error.issues
-    .slice(0, 5)
-    .map((issue) => `${issue.path.join('.')}: ${issue.code}`)
-    .join('; ');
-  throw new Error(`The data file does not match the expected format (${problems})`);
+  try {
+    return DatabaseSchema.parse(isVersion1(json) ? upgradeVersion1(json) : json);
+  } catch (error) {
+    if (!(error instanceof ZodError)) throw error;
+    const problems = error.issues
+      .slice(0, 5)
+      .map((issue) => `${issue.path.join('.')}: ${issue.code}`)
+      .join('; ');
+    throw new Error(`The data file does not match the expected format (${problems})`);
+  }
 }
 
 /** One JSON file. Only one server process may use it. */

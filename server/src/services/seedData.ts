@@ -20,6 +20,7 @@ import {
 } from '../repositories/dataStore';
 
 interface Person {
+  username: string;
   email: string;
   name: string;
   role: Role;
@@ -39,6 +40,8 @@ const PEOPLE: Person[] = [
   ['sam', 'Sam Ortiz', 'employee', 'Sales', 'sofia', 'Account Executive'],
   ['former', 'Felix Former', 'employee', 'Sales', 'sofia', 'Account Executive'],
 ].map(([key, name, role, department, manager, position]) => ({
+  // "hr" is too short for a username; an upgraded data file derives the same "userhr".
+  username: key === 'hr' ? 'userhr' : (key as string),
   email: `${key}@example.com`,
   name: name as string,
   role: role as Role,
@@ -47,7 +50,7 @@ const PEOPLE: Person[] = [
   position: position as string,
 }));
 
-export const SEED_EMAILS = PEOPLE.map((person) => person.email);
+export const SEED_ACCOUNTS = PEOPLE.map(({ username, email }) => ({ username, email }));
 
 export function buildSeedDatabase(
   now: Date,
@@ -82,6 +85,7 @@ export function buildSeedDatabase(
       id: ids.get(person.email) ?? '',
       name: person.name,
       email: person.email,
+      username: person.username,
       passwordHash,
       mustChangePassword: false,
       role: person.role,

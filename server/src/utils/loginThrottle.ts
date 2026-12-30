@@ -18,8 +18,24 @@ export class LoginThrottle {
   /**
    * Call before checking a password. The attempt counts as a failure until
    * `clear` is called, so parallel guesses cannot get past the limit.
+   * Throws when the key is full.
    */
   attempt(key: string): void {
+    const retryAfter = this.count(key);
+    if (retryAfter !== undefined) throw new TooManyAttemptsError(retryAfter);
+  }
+
+  /** Like `attempt`, but answers false when the key is full, for limits that must stay silent. */
+  tryAttempt(key: string): boolean {
+    return this.count(key) === undefined;
+  }
+
+  clear(key: string): void {
+    this.failures.delete(key);
+  }
+
+  /** Counts an attempt, or returns the seconds left when the key is already full. */
+  private count(key: string): number | undefined {
     const time = this.now().getTime();
     let entry = this.failures.get(key);
     if (entry && time - entry.firstAt >= WINDOW_MS) {
@@ -29,16 +45,13 @@ export class LoginThrottle {
     if (!entry) {
       this.makeRoom(time);
       this.failures.set(key, { count: 1, firstAt: time });
-      return;
+      return undefined;
     }
     if (entry.count >= MAX_FAILURES) {
-      throw new TooManyAttemptsError(Math.ceil((entry.firstAt + WINDOW_MS - time) / 1000));
+      return Math.ceil((entry.firstAt + WINDOW_MS - time) / 1000);
     }
     entry.count += 1;
-  }
-
-  clear(key: string): void {
-    this.failures.delete(key);
+    return undefined;
   }
 
   private makeRoom(time: number): void {

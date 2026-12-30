@@ -182,7 +182,28 @@ describe('employee redaction', () => {
 
   it('leaves private fields out of the JSON', async () => {
     const reply = await world.call('employee', 'get', `/employees/${IDS.ben}`);
-    expect(reply.text).not.toMatch(/"(role|phone|hireDate|status|createdAt|updatedAt)"/);
+    expect(reply.text).not.toMatch(/"(username|role|phone|hireDate|status|createdAt|updatedAt)"/);
+  });
+
+  it('never shows or searches the username of a colleague', async () => {
+    await world.store.mutate((draft) => {
+      draft.employees.find((item) => item.id === IDS.ben)!.username = 'zz-hidden-login';
+    });
+    for (const who of ['employee', 'sofia'] as Who[]) {
+      for (const url of ['/employees', `/employees/${IDS.ben}`, '/dashboard', `/calendar?${RANGE}`]) {
+        const reply = await world.call(who, 'get', url);
+        expect(reply.status).toBe(200);
+        expect(reply.text).not.toContain('zz-hidden-login');
+      }
+      const found = await world.call(who, 'get', '/employees?search=zz-hidden');
+      expect(found.body.data).toEqual([]);
+    }
+    // Not even for those who may see it: search is not about usernames.
+    expect((await world.call('hr', 'get', '/employees?search=zz-hidden')).body.data).toEqual([]);
+    for (const who of ['ben', 'manager', 'hr'] as Who[]) {
+      const reply = await world.call(who, 'get', `/employees/${IDS.ben}`);
+      expect(reply.text).toContain('"username":"zz-hidden-login"');
+    }
   });
 
   it('hides deactivated employees from those who cannot manage them', async () => {

@@ -43,6 +43,12 @@ function requireFreeEmail(db: Database, email: string, ownId?: string): void {
   }
 }
 
+function requireFreeUsername(db: Database, username: string, ownId?: string): void {
+  if (db.employees.some((item) => item.username === username && item.id !== ownId)) {
+    throw new AppError('USERNAME_TAKEN');
+  }
+}
+
 function requireDepartment(db: Database, id: string | null): void {
   if (id !== null && !db.departments.some((item) => item.id === id)) {
     throw new AppError('DEPARTMENT_NOT_FOUND');
@@ -112,6 +118,7 @@ export class EmployeeService {
       const actor = requireViewer(draft, auth, 'employees.manage');
       requireCanManage(actor, fields.role);
       requireFreeEmail(draft, fields.email);
+      requireFreeUsername(draft, fields.username);
       requireDepartment(draft, fields.departmentId);
       requireValidManager(draft, fields.managerId);
       const at = timestamp(this.ctx);
@@ -141,6 +148,7 @@ export class EmployeeService {
       requireCanManage(actor, newRole);
       if (roleChanges) requireOtherActiveAdmin(draft, target);
       if (dto.email !== undefined) requireFreeEmail(draft, dto.email, target.id);
+      if (dto.username !== undefined) requireFreeUsername(draft, dto.username, target.id);
       if (dto.departmentId !== undefined) requireDepartment(draft, dto.departmentId);
       if (dto.managerId !== undefined && dto.managerId !== target.managerId) {
         requireValidManager(draft, dto.managerId, target.id);

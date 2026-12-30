@@ -9,6 +9,7 @@ import {
   leaveConflicts,
   recordScopesFor,
   timeInTimeZone,
+  UsernameSchema,
   zonedDateTimeToIso,
 } from '@app/shared';
 import { describe, expect, it } from 'vitest';
@@ -33,6 +34,23 @@ describe('dates', () => {
     expect(zonedDateTimeToIso('2027-03-14', '12:00', 'America/New_York')).toBe(
       '2027-03-14T16:00:00.000Z',
     );
+  });
+});
+
+describe('usernames', () => {
+  it.each(['abc', 'a'.repeat(30), '1.a_b-c'])('accepts %s', (value) => {
+    expect(UsernameSchema.safeParse(value).success).toBe(true);
+  });
+
+  it.each(['ab', 'a'.repeat(31), 'a@b.co', 'a b', '.abc', '_abc', '-abc', '', 'n\u00e9e'])(
+    'rejects "%s"',
+    (value) => {
+      expect(UsernameSchema.safeParse(value).success).toBe(false);
+    },
+  );
+
+  it('trims and lower-cases', () => {
+    expect(UsernameSchema.parse('  Elena.G ')).toBe('elena.g');
   });
 });
 

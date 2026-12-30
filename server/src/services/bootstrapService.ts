@@ -29,11 +29,15 @@ export async function bootstrapAdmin(
     if (draft.employees.some((item) => item.email === admin.email)) {
       throw new Error('BOOTSTRAP_ADMIN_EMAIL is already used by another account');
     }
+    if (draft.employees.some((item) => item.username === admin.username)) {
+      throw new Error('BOOTSTRAP_ADMIN_USERNAME is already used by another account');
+    }
     const at = now().toISOString();
     draft.employees.push({
       id: randomUUID(),
       name: admin.name,
       email: admin.email,
+      username: admin.username,
       passwordHash,
       mustChangePassword: true,
       role: 'admin',

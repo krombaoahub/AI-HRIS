@@ -88,6 +88,7 @@ describe('every endpoint', () => {
 const newEmployee = (role: string) => ({
   name: 'New Person',
   email: `new-${role}@example.com`,
+  username: `new-${role}`,
   role,
   position: 'Staff',
   departmentId: null,
@@ -193,7 +194,7 @@ describe('sessions', () => {
       draft.sessions.push({ ...own, tokenHash: 'other' });
     });
     const login = await world.call(null, 'post', '/auth/login', {
-      email: 'employee@example.com',
+      identifier: 'employee@example.com',
       password: PASSWORD,
     });
     other.token = /hris_session=([0-9a-f]+)/.exec(String(login.headers['set-cookie']))![1];
@@ -236,7 +237,7 @@ describe('secrets', () => {
       }),
       await world.call('admin', 'post', `/employees/${IDS.priya}/deactivate`),
       await world.call(null, 'post', '/auth/login', {
-        email: 'employee@example.com',
+        identifier: 'employee@example.com',
         password: PASSWORD,
       }),
       await world.call('admin', 'get', '/employees?status=all'),

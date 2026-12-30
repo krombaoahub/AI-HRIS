@@ -40,3 +40,33 @@ Run on Node 14.21.3 and npm 6.14.18.
 
 - `npm audit` reports advisories in the pinned versions, including one high severity advisory for the production dependency `zod@3.23.8` (GHSA-mrhx-c7xc-m3w5).
 - The login throttle is per IP plus email. Behind the Vite proxy every client has the same IP, so anyone can block sign-in for a known email for 15 minutes.
+
+## Update: login by email or username
+
+**Date:** 2026-12-29
+
+### Summary of changes
+
+- `POST /auth/login` takes `identifier` and matches it against email and username.
+- Two login counters, per IP plus identifier and per IP plus account. A full account counter fails like a wrong password, with scrypt run against the dummy hash.
+- Employees have a unique `username`, returned only in `FullEmployee`. New error `USERNAME_TAKEN`.
+- Data file version 2. `open` upgrades version 1 files in memory and never writes.
+- New `BOOTSTRAP_ADMIN_USERNAME` (default `admin`). The seed stores usernames and prints them with the emails.
+
+### Affected files
+
+- `server/src/`: `repositories/dataStore.ts`, `repositories/jsonFileDataStore.ts`, `repositories/upgrade.ts` (new), `services/authService.ts`, `services/employeeService.ts`, `services/mappers.ts`, `services/bootstrapService.ts`, `services/seedData.ts`, `utils/loginThrottle.ts`, `config.ts`, `index.ts`, `seed.ts`
+- `server/tests/`: `auth`, `authorization`, `employees`, `jsonFileDataStore`, `redaction`, `schemas`, `seed` test files and `helpers/world.ts`
+
+### Rationale and decisions
+
+- The contract is `docs/ARCHITECTURE.md` and `shared/src/` from `feature/username-login`.
+- The demo HR account has the username `userhr`, not `hr` as the architecture document says: `UsernameSchema` needs 3 characters and `shared/` wins. The upgrade of an old seeded file derives the same name. The document's demo table still needs correcting.
+
+### Validation
+
+Node 14.21.3.
+
+- `npm ci`, `npm run typecheck`, `npm run build`: passed
+- `npm test`: 210 tests in 15 files passed
+- Smoke test on port 4102 with temporary data files: fresh seed and login by email, username and mixed case; a version 1 file written by the server at `8e45ac1`, unchanged by the start, login by both names, version 2 after the first login and after a restart
