@@ -6,6 +6,7 @@
 
 Built the React and TypeScript client in `client/` against `docs/ARCHITECTURE.md` and `shared/src/`:
 
+- "All requests" tab for hr and admin, where they cancel other people's leave (added in the follow-up).
 - Sign-in, ended-session and API-down handling, forced password change, role-based sidebar and route guards.
 - Dashboard with time in and out, calendar (month and list, scope switch, legend, redacted absences), leave (balances, filing, cancelling, approvals), attendance history and corrections.
 - Employees (directory, management, password reset, balance adjustment), departments, announcements, holidays, audit log, profile.
@@ -34,17 +35,53 @@ Built the React and TypeScript client in `client/` against `docs/ARCHITECTURE.md
 
 ## Validation performed
 
-- `npm run typecheck`: exit 0.
-- `npm test`: 13 files, 76 tests passed, no warnings.
-- `npm run build`: exit 0.
+Correction: the first version of this record gave results (76 tests, typecheck, build, `npm ls`) without the Node version. The committed lockfile was version 3, so at least the install had used a newer npm, and `npm ci` failed on npm 6. Those results are not evidence for Node 14 and are replaced by the ones below. The visual check with the mock API was not repeated, and its Node version is not known.
+
+Measured on Node 14.21.3 with npm 6.14.18:
+
+- `npm ci`: exit 0.
 - `npm ls vite` shows only 4.5.14; `npm ls zod` shows only 3.23.8.
-- Visual check of the built app with a temporary mock API on port 5181, in headless Edge: dashboard and month calendar at 1280 px, calendar list and employees at 360 px.
+- `npx tsc --noEmit` and `npm run typecheck`: exit 0.
+- `npm test`: exit 0, 13 files, 85 tests passed.
+- `npm run build`: exit 0.
 
 ## Not verified
 
 - No run against the real server; the smoke test of section 7.5 is still to be done after merging.
 - Manual keyboard-only, reduced-motion and contrast checks, and the calendar as each demo user.
 
-## Contract notes
+## Follow-up: lockfile and "All requests"
 
-- The contract lets hr and admin cancel another person's pending or approved leave, but section 6 defines no screen that lists such requests apart from pending ones awaiting a decision, so the UI offers no way to do it.
+**Date:** 2026-12-29
+
+### Changes
+
+- `client/package-lock.json`: regenerated with npm 6 (lockfileVersion 1). `package.json` is unchanged, and every package resolves to the same versions as before.
+- `client/src/pages/leave/AllRequests.tsx`, `AllRequestsFilters.tsx`: the new tab (section 6).
+- `client/src/pages/LeavePage.tsx`: adds the tab with `leave.decideAll`.
+- `client/src/components/ConfirmDialog.tsx`: optional `onError`, used to reload the list on `LEAVE_NOT_CANCELLABLE`.
+- `client/tests/leave.test.tsx`: the section 7.3 tests for the tab. Existing tests are unchanged.
+
+### Rationale
+
+This closes the gap noted in the first version, where the contract allowed the cancellation but defined no screen for it.
+
+### Install warnings
+
+npm 6 reports `Unsupported engine` for `node-releases@2.0.71` (data used by autoprefixer) and `postcss-load-config@6.0.1` (used by the Tailwind command line, which this build does not call), both declaring Node 18, and for `rollup@3.30.0`, which asks for npm 8. Tests and build pass with them on Node 14.
+
+### `npm audit --production`
+
+9 advisories (7 moderate, 2 high), all needing a major upgrade, so nothing was changed. All affected packages are in the browser bundle (checked with a source-mapped build):
+
+| Package | Severity | Advisory | Subject |
+|---|---|---|---|
+| `react-router` 6.30.3 | high | GHSA-x8j4-g9rr-8j87 | ReDoS in route matching |
+| `react-router` | moderate | GHSA-wrjc-x8rr-h8h6 | open redirect through backslash |
+| `react-router` | moderate | GHSA-337j-9hxr-rhxg | constructor injection in SSR hydration |
+| `react-router` | moderate | GHSA-7m2v-44vx-v55w | open redirect through tab character |
+| `react-router`, `@remix-run/router` 1.23.2 | moderate | GHSA-2j2x-hqr9-3h42 | open redirect through `//` (counted three times) |
+| `react-router-dom` 6.30.3 | moderate | GHSA-jjmj-jmhj-qwj2 | open redirect leading to XSS |
+| `zod` 3.23.8 | high | GHSA-mrhx-c7xc-m3w5 | memory exhaustion validating oversized collections |
+
+Exposure here appears low (a reading of the code, not a test of the advisories): the app uses no SSR or data router; its only redirect target from outside a constant is the path saved in history state before sign-in, which must start with a single `/`; route patterns are fixed and match in the user's own browser. The zod advisory matters more for the server, which validates untrusted input, than for the client.

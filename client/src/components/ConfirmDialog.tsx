@@ -1,3 +1,4 @@
+import type { ApiRequestError } from '@/api/http';
 import { Alert } from '@/components/ui/alert';
 import {
   AlertDialog,
@@ -19,6 +20,7 @@ export function ConfirmDialog({
   cancelLabel = 'Cancel',
   onConfirm,
   onNotFound,
+  onError,
   onClose,
 }: {
   title: string;
@@ -27,6 +29,8 @@ export function ConfirmDialog({
   cancelLabel?: string;
   onConfirm: () => Promise<void>;
   onNotFound: (message: string) => void;
+  /** Sees a failure that stays inside the dialog. */
+  onError?: (error: ApiRequestError) => void;
   onClose: () => void;
 }) {
   const { pending, error, run } = useSubmit();
@@ -61,7 +65,7 @@ export function ConfirmDialog({
               disabled={pending}
               onClick={(event) => {
                 event.preventDefault();
-                void run(onConfirm, { onNotFound });
+                void run(onConfirm, { onNotFound, onError });
               }}
             >
               {confirmLabel}
