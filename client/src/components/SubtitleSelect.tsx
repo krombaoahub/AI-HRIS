@@ -31,13 +31,16 @@ export function SubtitleSelect({
   options,
   value,
   onChange,
+  disabled = false,
   ...props
 }: ControlProps & {
   options: SubtitleOption[];
   value: string;
+  disabled?: boolean;
   onChange: (value: string) => void;
 }) {
-  const [open, setOpen] = useState(false);
+  const [expanded, setOpen] = useState(false);
+  const open = expanded && !disabled;
   const [upward, setUpward] = useState(false);
   const [active, setActive] = useState(0);
   const button = useRef<HTMLButtonElement>(null);
@@ -116,6 +119,7 @@ export function SubtitleSelect({
         ref={button}
         type="button"
         role="combobox"
+        disabled={disabled}
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-controls={open ? listId : undefined}
@@ -125,7 +129,7 @@ export function SubtitleSelect({
         // Firefox clicks a button when Space is released.
         onKeyUp={(event) => event.key === ' ' && event.preventDefault()}
         onBlur={() => setOpen(false)}
-        className="flex h-9 w-full items-center rounded-md border border-input bg-card py-1 pl-3 pr-9 text-left text-base shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 aria-[invalid=true]:border-destructive md:text-sm"
+        className="flex h-9 w-full items-center rounded-md border border-input bg-card py-1 pl-3 pr-9 text-left text-base shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 aria-[invalid=true]:border-destructive md:text-sm"
       >
         <span className="truncate">{options[selected]?.label}</span>
       </button>

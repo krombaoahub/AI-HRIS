@@ -97,6 +97,7 @@ export function EmployeesPage() {
         <EmployeeDialog
           employee={dialog.kind === 'edit' ? dialog.employee : null}
           departments={departments.data ?? []}
+          reloadDepartments={departments.reload}
           {...actions}
         />
       )}
