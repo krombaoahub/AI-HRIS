@@ -1,7 +1,6 @@
 /* Viewer rules: who sees what and who may act (docs/ARCHITECTURE.md section 3). */
 import {
   can,
-  canHaveReports,
   canUseAudience,
   isAddressedTo,
   type Permission,
@@ -39,6 +38,7 @@ interface Viewer {
   id: string;
   role: Role;
   departmentId: string | null;
+  managerId: string | null;
 }
 
 export function isDirectReport(viewer: Viewer, employee: EmployeeRecord): boolean {
@@ -60,7 +60,8 @@ export function canSeeEmployee(viewer: Viewer, employee: EmployeeRecord): boolea
   if (can(viewer.role, 'team.view')) return true;
   return (
     (viewer.departmentId !== null && employee.departmentId === viewer.departmentId) ||
-    canHaveReports(employee.role)
+    employee.id === viewer.managerId ||
+    can(employee.role, 'company.view')
   );
 }
 

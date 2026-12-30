@@ -55,10 +55,10 @@ describe('employees', () => {
       'Sam Ortiz',
       'Sofia Lim',
     ]);
-    // An Engineering employee: of Sales, only its manager.
+    // An Engineering employee sees nobody in Sales: its manager is not theirs.
     expect(await names('employee', '?search=an')).toEqual(matchingAn);
     expect(await names('employee', '?search=SAM%40')).toEqual([]);
-    expect(await names('employee', `?departmentId=${SALES}`)).toEqual(['Sofia Lim']);
+    expect(await names('employee', `?departmentId=${SALES}`)).toEqual([]);
     expect((await world.call('employee', 'get', '/employees?search=')).status).toBe(400);
     expect((await world.call('employee', 'get', '/employees?search=a&search=b')).status).toBe(400);
   });

@@ -75,3 +75,37 @@ All checks passed. No failures to report to backend or frontend.
 ### Follow-up
 
 None required for this change. Client tests pass, which were not part of the previous server-only validation above.
+
+## Update: only the own manager (2026-12-29)
+
+### Summary of changes
+
+An employee account now sees their own department, their own manager and every hr and admin, no longer every manager. This replaces the rule in the summary above. Managers, hr and admins still see every active employee.
+
+- Rule 4 of `canSeeEmployee`: same non-null department, or `employee.id === viewer.managerId`, or `can(employee.role, 'company.view')`.
+- The local `Viewer` interface gained `managerId`. The unused `canHaveReports` import was removed.
+
+No client, shared or permission changes.
+
+### Affected files
+
+- `server/src/services/access.ts`
+- `server/tests/redaction.test.ts`: "employee visibility" rewritten for the section 7.1 bullets, with exact id sets.
+- `server/tests/employees.test.ts`: as employee, the Sales filter now returns nothing; comment corrected.
+
+### Rationale
+
+Contract change in commit 99eb48f.
+
+### Validation
+
+Node 14.21.3, npm 6.14.18, `npm ci` in `server/`.
+
+- `npm run typecheck`: no errors.
+- `npm run build`: succeeded.
+- `npm test`: 228 tests in 15 files passed.
+- Temporary break, old rule restored (`canHaveReports(employee.role)` in place of the last two conditions): 12 tests failed in `redaction.test.ts` and `employees.test.ts`, 216 passed.
+- Temporary break, only the own-manager condition removed: 7 tests failed in `redaction.test.ts`, 221 passed.
+- Restored: all 228 tests passed and typecheck was clean.
+
+The "QA verification" section above describes commit `4d52b7a`, before this change. Its employee list (which includes Sofia Lim, a manager) no longer reflects the rule. The live check was not repeated here.
