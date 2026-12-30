@@ -5,8 +5,8 @@ import { cn } from '@/lib/utils';
 const alertVariants = cva('w-full rounded-lg border px-4 py-3 text-sm [overflow-wrap:anywhere]', {
   variants: {
     variant: {
-      default: 'bg-background text-foreground',
-      destructive: 'border-destructive text-destructive',
+      default: 'bg-card text-foreground',
+      destructive: 'border-destructive bg-destructive-subtle text-destructive-strong',
     },
   },
   defaultVariants: { variant: 'default' },

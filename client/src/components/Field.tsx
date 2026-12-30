@@ -28,7 +28,7 @@ export function Field({
         'aria-describedby': error ? errorId : undefined,
       })}
       {error && (
-        <p id={errorId} className="text-sm text-destructive">
+        <p id={errorId} className="text-sm text-destructive-strong">
           {error}
         </p>
       )}

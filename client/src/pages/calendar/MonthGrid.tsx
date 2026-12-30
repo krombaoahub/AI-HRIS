@@ -34,7 +34,7 @@ export function MonthGrid({
         <thead>
           <tr>
             {WEEKDAYS.map((day) => (
-              <th key={day} scope="col" className="bg-muted/60 p-2 text-xs font-medium">
+              <th key={day} scope="col" className="bg-muted p-2 text-xs font-medium">
                 {day}
               </th>
             ))}

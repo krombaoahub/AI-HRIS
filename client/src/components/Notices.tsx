@@ -9,7 +9,7 @@ export function Notices({ notice }: { notice: Notice }) {
         role="status"
         className={cn(
           notice.success
-            ? 'rounded-lg border border-green-700 bg-green-100 px-4 py-3 text-sm text-green-900'
+            ? 'rounded-lg border border-success bg-success-subtle px-4 py-3 text-sm text-success-strong'
             : 'sr-only',
         )}
       >

@@ -1,4 +1,9 @@
 const token = (name) => `hsl(var(--${name}))`;
+const status = (name) => ({
+  DEFAULT: token(name),
+  subtle: token(`${name}-subtle`),
+  strong: token(`${name}-strong`),
+});
 const pair = (name) => ({ DEFAULT: token(name), foreground: token(`${name}-foreground`) });
 
 /** @type {import('tailwindcss').Config} */
@@ -13,14 +18,17 @@ module.exports = {
         ring: token('ring'),
         background: token('background'),
         foreground: token('foreground'),
-        primary: pair('primary'),
+        primary: { ...pair('primary'), hover: token('primary-hover') },
         secondary: pair('secondary'),
-        destructive: pair('destructive'),
+        success: status('success'),
+        warning: status('warning'),
+        destructive: { ...pair('destructive'), ...status('destructive') },
         muted: pair('muted'),
         accent: pair('accent'),
         popover: pair('popover'),
         card: pair('card'),
       },
+      ringOffsetColor: { DEFAULT: token('background') },
       borderRadius: {
         lg: 'var(--radius)',
         md: 'calc(var(--radius) - 2px)',

@@ -35,7 +35,7 @@ export function PasswordForm() {
 
   return (
     <div className="space-y-3">
-      <p role="status" className="text-sm font-medium text-green-800 empty:hidden">
+      <p role="status" className="text-sm font-medium text-success-strong empty:hidden">
         {message}
       </p>
       <Form

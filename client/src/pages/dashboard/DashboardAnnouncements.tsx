@@ -11,7 +11,7 @@ export function DashboardAnnouncements({ announcements }: { announcements: Annou
       ) : (
         <ul className="space-y-3">
           {announcements.map((announcement) => (
-            <li key={announcement.id} className="border-l-4 border-blue-700 pl-3">
+            <li key={announcement.id} className="border-l-4 border-primary pl-3">
               <h3 className="font-medium">{announcement.title}</h3>
               {announcement.startDate !== null && announcement.endDate !== null && (
                 <p className="text-xs text-muted-foreground">

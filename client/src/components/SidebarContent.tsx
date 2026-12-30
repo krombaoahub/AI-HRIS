@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button';
 import { ROLE_LABELS } from '@/labels';
 import { cn } from '@/lib/utils';
 import { navItemsFor } from './navigation';
+import { ThemeToggle } from './ThemeToggle';
 
 const linkClass =
   'flex items-center gap-3 rounded-md px-3 py-2 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2';
@@ -49,6 +50,7 @@ export function SidebarContent({
           <UserRound aria-hidden="true" className="h-4 w-4" />
           My profile
         </Link>
+        <ThemeToggle className="w-full" />
         <Button variant="outline" className="w-full" onClick={onSignOut} disabled={signingOut}>
           <LogOut aria-hidden="true" />
           Sign out
