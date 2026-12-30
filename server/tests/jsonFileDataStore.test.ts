@@ -67,7 +67,7 @@ function version1(emails: string[], extra: object = {}) {
 }
 
 const add = (store: JsonFileDataStore, id: string) =>
-  store.mutate((draft) => void draft.departments.push({ id, name: id }));
+  store.mutate((draft) => void draft.departments.push({ id, name: id, positions: [] }));
 
 describe('JsonFileDataStore', () => {
   it('writes on the first change and keeps data across a reopen', async () => {
@@ -75,7 +75,7 @@ describe('JsonFileDataStore', () => {
     await expect(fs.stat(file)).rejects.toThrow();
     await add(store, 'one');
     const reopened = await JsonFileDataStore.open(file);
-    expect(reopened.read().departments).toEqual([{ id: 'one', name: 'one' }]);
+    expect(reopened.read().departments).toEqual([{ id: 'one', name: 'one', positions: [] }]);
   });
 
   it('serializes fifty parallel changes', async () => {
@@ -128,7 +128,17 @@ describe('JsonFileDataStore', () => {
       ...version2(['secret-content@example.com'], { avatarVersion: '../secret-content' }),
       version: 3,
     }),
-    JSON.stringify({ ...emptyDatabase(), version: 4 }),
+    // Version 3 with positions, and version 4 without them.
+    JSON.stringify({
+      ...version2(['secret-content@example.com'], { avatarVersion: null }),
+      version: 3,
+      departments: [{ id: 'd1', name: 'secret-content', positions: [] }],
+    }),
+    JSON.stringify({
+      ...version2(['secret-content@example.com'], { avatarVersion: null }),
+      version: 4,
+    }),
+    JSON.stringify({ ...emptyDatabase(), version: 5 }),
     JSON.stringify({ ...emptyDatabase(), version: '1' }),
   ])('rejects an invalid file and leaves it untouched: %s', async (content) => {
     await write(content);
@@ -189,7 +199,8 @@ describe('version 1 upgrade', () => {
     expect(second.read()).toEqual(first.read());
     expect(first.read()).toEqual({
       ...old,
-      version: 3,
+      version: 4,
+      departments: [{ id: 'd1', name: 'Engineering', positions: ['Staff'] }],
       employees: [
         { ...old.employees[0], username: 'ben', avatarVersion: null },
         { ...old.employees[1], username: 'ben2', avatarVersion: null },
@@ -200,7 +211,7 @@ describe('version 1 upgrade', () => {
 
     await add(first, 'one');
     const saved = DatabaseSchema.parse(JSON.parse(await fs.readFile(file, 'utf8')));
-    expect(saved.version).toBe(3);
+    expect(saved.version).toBe(4);
     expect(saved.employees.map((item) => item.username)).toEqual(['ben', 'ben2']);
     expect(saved.employees.map((item) => item.avatarVersion)).toEqual([null, null]);
     expect((await JsonFileDataStore.open(file)).read()).toEqual(first.read());
@@ -217,14 +228,15 @@ describe('version 2 upgrade', () => {
     const store = await JsonFileDataStore.open(file);
     expect(store.read()).toEqual({
       ...old,
-      version: 3,
+      version: 4,
+      departments: [{ id: 'd1', name: 'Engineering', positions: ['Staff'] }],
       employees: old.employees.map((item) => ({ ...item, avatarVersion: null })),
     });
     expect(await fs.readFile(file, 'utf8')).toBe(content);
 
     await add(store, 'one');
     const saved = DatabaseSchema.parse(JSON.parse(await fs.readFile(file, 'utf8')));
-    expect(saved.version).toBe(3);
+    expect(saved.version).toBe(4);
     expect((await JsonFileDataStore.open(file)).read()).toEqual(store.read());
   });
 
@@ -233,5 +245,132 @@ describe('version 2 upgrade', () => {
     await write(JSON.stringify({ ...old, version: 3 }));
     const store = await JsonFileDataStore.open(file);
     expect(store.read().employees[0].avatarVersion).toBe(VERSION);
+  });
+});
+
+describe('version 3 upgrade', () => {
+  const at = '2026-01-01T00:00:00.000Z';
+
+  interface Values {
+    role?: string;
+    status?: string;
+    position?: string;
+    departmentId?: string | null;
+    managerId?: string | null;
+  }
+
+  function person(id: string, values: Values = {}) {
+    return {
+      id,
+      name: id,
+      email: `${id}@example.com`,
+      username: `user-${id.toLowerCase()}`,
+      passwordHash: 'hash',
+      mustChangePassword: false,
+      role: 'employee',
+      status: 'active',
+      position: 'Staff',
+      departmentId: 'one',
+      managerId: null,
+      hireDate: '2024-03-04',
+      phone: '',
+      avatarVersion: null,
+      createdAt: at,
+      updatedAt: at,
+      ...values,
+    };
+  }
+
+  const departments = ['one', 'several', 'none', 'empty'].map((id) => ({ id, name: id }));
+
+  async function upgraded(employees: ReturnType<typeof person>[]) {
+    const content = JSON.stringify({ ...emptyDatabase(), version: 3, departments, employees });
+    await write(content);
+    const first = await JsonFileDataStore.open(file);
+    expect((await JsonFileDataStore.open(file)).read()).toEqual(first.read());
+    expect(await fs.readFile(file, 'utf8')).toBe(content);
+    return first;
+  }
+
+  it('collects the positions of each department, keeping the first spelling', async () => {
+    const store = await upgraded([
+      person('a', { position: 'tester' }),
+      person('b', { position: 'Analyst', status: 'inactive' }),
+      person('c', { position: 'Tester' }),
+      person('d', { position: 'ANALYST' }),
+      person('e', { position: '' }),
+      person('f', { position: 'Loose', departmentId: null }),
+      person('g', { position: 'TESTER', departmentId: 'several' }),
+    ]);
+    const db = store.read();
+    expect(db.version).toBe(4);
+    expect(db.departments.map((item) => [item.id, item.positions])).toEqual([
+      ['one', ['Analyst', 'tester']],
+      ['several', ['TESTER']],
+      ['none', []],
+      ['empty', []],
+    ]);
+    expect(db.employees.map((item) => item.position)).toEqual([
+      'tester',
+      'Analyst',
+      'tester',
+      'Analyst',
+      '',
+      'Loose',
+      'TESTER',
+    ]);
+  });
+
+  it('applies the automatic manager without touching updatedAt or the audit log', async () => {
+    const store = await upgraded([
+      person('boss', { role: 'manager' }),
+      person('follower', { managerId: 'other' }),
+      person('away', { status: 'inactive', managerId: 'other' }),
+      person('hrPerson', { role: 'hr', managerId: 'other' }),
+      person('first', { role: 'manager', departmentId: 'several' }),
+      person('second', { role: 'manager', departmentId: 'several' }),
+      person('chooser', { departmentId: 'several', managerId: 'other' }),
+      person('loner', { departmentId: 'none', managerId: 'boss' }),
+      person('other', { role: 'manager', departmentId: null }),
+    ]);
+    const managers = Object.fromEntries(
+      store.read().employees.map((item) => [item.id, item.managerId]),
+    );
+    expect(managers).toEqual({
+      boss: null,
+      follower: 'boss',
+      away: 'other',
+      hrPerson: 'other',
+      first: null,
+      second: null,
+      chooser: 'other',
+      loner: 'boss',
+      other: null,
+    });
+    expect(store.read().employees.every((item) => item.updatedAt === at)).toBe(true);
+    expect(store.read().auditLog).toEqual([]);
+
+    await add(store, 'new');
+    expect(DatabaseSchema.parse(JSON.parse(await fs.readFile(file, 'utf8'))).version).toBe(4);
+    expect((await JsonFileDataStore.open(file)).read()).toEqual(store.read());
+  });
+
+  it('keeps the manager of someone who would otherwise close a loop', async () => {
+    // Made by hand: the department's manager reports to an employee of the department.
+    const store = await upgraded([
+      person('boss', { role: 'manager', managerId: 'looped' }),
+      person('looped', { managerId: 'other' }),
+      person('free', { managerId: 'other' }),
+      person('other', { role: 'manager', departmentId: null }),
+    ]);
+    const managers = store.read().employees.map((item) => item.managerId);
+    expect(managers).toEqual(['looped', 'other', 'boss', null]);
+  });
+
+  it('opens a department with more positions than a request may hold', async () => {
+    const store = await upgraded(
+      Array.from({ length: 51 }, (_, index) => person(`p${index}`, { position: `Job ${index}` })),
+    );
+    expect(store.read().departments[0].positions).toHaveLength(51);
   });
 });

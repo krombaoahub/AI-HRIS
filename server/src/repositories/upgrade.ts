@@ -1,11 +1,15 @@
 /* Upgrade of data files written by older versions. Nothing here touches the file. */
 import { USERNAME_MAX_LENGTH, USERNAME_MIN_LENGTH } from '@app/shared';
+import { followDepartmentManagers } from '../utils/reporting';
+import { compareIgnoringCase } from '../utils/sort';
 import {
   DatabaseV1Schema,
   DatabaseV2Schema,
+  DatabaseV3Schema,
   type Database,
   type DatabaseV1,
   type DatabaseV2,
+  type DatabaseV3,
 } from './dataStore';
 
 function versionOf(json: unknown): unknown {
@@ -44,9 +48,31 @@ function addUsernames(old: DatabaseV1): DatabaseV2 {
   return { ...old, version: 2, employees };
 }
 
-function addAvatarVersions(old: DatabaseV2): Database {
+function addAvatarVersions(old: DatabaseV2): DatabaseV3 {
   const employees = old.employees.map((employee) => ({ ...employee, avatarVersion: null }));
   return { ...old, version: 3, employees };
+}
+
+/**
+ * Each department gets the positions its people hold, the first spelling in the file
+ * winning, and then the automatic manager is applied. `updatedAt` and the audit log
+ * stay as they are.
+ */
+function addPositions(old: DatabaseV3): Database {
+  const employees = old.employees.map((employee) => ({ ...employee }));
+  const departments = old.departments.map((department) => {
+    const spellings = new Map<string, string>();
+    for (const employee of employees) {
+      if (employee.departmentId !== department.id || employee.position === '') continue;
+      const key = employee.position.toLowerCase();
+      const first = spellings.get(key);
+      if (first === undefined) spellings.set(key, employee.position);
+      else employee.position = first;
+    }
+    return { ...department, positions: [...spellings.values()].sort(compareIgnoringCase) };
+  });
+  followDepartmentManagers(employees);
+  return { ...old, version: 4, departments, employees };
 }
 
 /**
@@ -58,5 +84,6 @@ export function upgrade(json: unknown): unknown {
   let current = json;
   if (versionOf(current) === 1) current = addUsernames(DatabaseV1Schema.parse(current));
   if (versionOf(current) === 2) current = addAvatarVersions(DatabaseV2Schema.parse(current));
+  if (versionOf(current) === 3) current = addPositions(DatabaseV3Schema.parse(current));
   return current;
 }

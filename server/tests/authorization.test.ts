@@ -1,6 +1,14 @@
 import { can, type CurrentUser, type Permission } from '@app/shared';
 import { describe, expect, it } from 'vitest';
-import { createWorld, data, IDS, PASSWORD, UNKNOWN_ID, type Who } from './helpers/world';
+import {
+  createWorld,
+  data,
+  ENGINEERING,
+  IDS,
+  PASSWORD,
+  UNKNOWN_ID,
+  type Who,
+} from './helpers/world';
 
 type Method = 'get' | 'post' | 'put' | 'patch' | 'delete';
 type Endpoint = [Method, string, Permission | null];
@@ -94,8 +102,9 @@ const newEmployee = (role: string) => ({
   username: `new-${role}`,
   role,
   position: 'Staff',
-  departmentId: null,
-  managerId: null,
+  departmentId: ENGINEERING,
+  // An employee follows the manager of the department.
+  managerId: role === 'employee' ? IDS.manager : null,
   hireDate: '2026-01-05',
   phone: '',
   temporaryPassword: 'Temporary-Pass-1',
@@ -251,6 +260,7 @@ describe('secrets', () => {
       await world.call('admin', 'post', '/employees', { ...newEmployee('hr'), extra: password }),
     ];
     const stored = world.store.read();
+    expect([replies[0].status, replies[10].status]).toEqual([201, 400]);
     const secrets = [
       'passwordHash',
       'tokenHash',

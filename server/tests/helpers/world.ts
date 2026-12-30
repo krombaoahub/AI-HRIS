@@ -39,13 +39,21 @@ export const IDS = {
   employee: uuid(4),
   /** Engineering colleague, reports to manager. */
   ben: uuid(5),
-  /** Sales, but reports to the Engineering manager. */
+  /**
+   * Sales, but reports to the Engineering manager. This breaks the automatic manager, as an
+   * older or hand-edited file could: it is inserted directly, and visibility reads only the
+   * stored `managerId`. A PATCH of this person, or a change of the Sales managers, can move
+   * them to Sofia, so tests of the rule itself create their own people through the API.
+   */
   priya: uuid(6),
   /** Sales manager. */
   sofia: uuid(7),
   /** Sales, reports to sofia. */
   sam: uuid(8),
-  /** Engineering, reports to sofia: a colleague of manager who is not a report. */
+  /**
+   * Engineering, reports to sofia: a colleague of manager who is not a report. Like priya,
+   * this breaks the automatic manager on purpose, and a PATCH can move them to Marco.
+   */
   colin: uuid(9),
 };
 
@@ -89,8 +97,8 @@ export async function createWorld(overrides: Partial<AppDependencies> = {}) {
   const tokens = {} as Record<Who, string>;
 
   database.departments = [
-    { id: ENGINEERING, name: 'Engineering' },
-    { id: SALES, name: 'Sales' },
+    { id: ENGINEERING, name: 'Engineering', positions: ['Analyst', 'Staff'] },
+    { id: SALES, name: 'Sales', positions: ['Analyst', 'Staff'] },
   ];
 
   const addSession = (employeeId: string, expiresAt = '2027-06-01T00:00:00.000Z'): string => {

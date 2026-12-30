@@ -141,6 +141,58 @@ describe('calendar redaction', () => {
   });
 });
 
+describe('manager redaction with automatic managers', () => {
+  const create = async (values: object): Promise<string> => {
+    const reply = await world.call('admin', 'post', '/employees', {
+      name: 'Built Person',
+      email: 'built@example.com',
+      username: 'built',
+      role: 'employee',
+      position: 'Staff',
+      departmentId: ENGINEERING,
+      managerId: IDS.manager,
+      hireDate: '2026-01-05',
+      phone: '',
+      temporaryPassword: 'Temporary-Pass-1',
+      ...values,
+    });
+    expect(reply.status).toBe(201);
+    return data<Employee>(reply).id;
+  };
+
+  it('shows a report in a department without managers in full', async () => {
+    const department = await world.call('hr', 'post', '/departments', {
+      name: 'Support',
+      positions: ['Staff'],
+    });
+    const departmentId = (department.body.data as { id: string }).id;
+    const id = await create({ name: 'Remote Report', departmentId });
+    await world.store.mutate((draft) => {
+      const own = draft.leaveRequests.find((item) => item.id === benPending)!;
+      draft.leaveRequests.push({ ...own, id: UNKNOWN_ID, employeeId: id, reason: 'SECRET-REMOTE' });
+    });
+    const { text, items } = await calendar('manager', 'team');
+    expect(summary(items)).toContain('Remote Report:leave');
+    expect(text).toContain('SECRET-REMOTE');
+  });
+
+  it('shows a colleague who chose the other manager as absence only', async () => {
+    const second = await create({
+      name: 'Second Manager',
+      role: 'manager',
+      managerId: IDS.admin,
+    });
+    const chosen = await world.call('hr', 'patch', `/employees/${IDS.ben}`, { managerId: second });
+    expect(chosen.status).toBe(200);
+    const { text, items } = await calendar('manager', 'team');
+    expect(summary(items)).toContain('Ben Tan:absence');
+    expect(summary(items)).not.toContain('Ben Tan:leave');
+    for (const hidden of ['SECRET-APPROVED', 'SECRET-PENDING', benApproved, benPending]) {
+      expect(text).not.toContain(hidden);
+    }
+  });
+});
+
 describe('hidden leave requests', () => {
   it('are reported as unknown to colleagues and non-managers', async () => {
     for (const who of ['employee', 'sofia'] as Who[]) {

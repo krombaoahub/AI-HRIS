@@ -7,10 +7,13 @@ import {
   dateInTimeZone,
   IsoDateSchema,
   leaveConflicts,
+  managerRule,
+  PositionsSchema,
   recordScopesFor,
   timeInTimeZone,
   UsernameSchema,
   zonedDateTimeToIso,
+  type ManagerCandidate,
 } from '@app/shared';
 import { describe, expect, it } from 'vitest';
 
@@ -80,5 +83,55 @@ describe('role matrix', () => {
     expect(calendarScopesFor('employee')).toEqual(['mine', 'team']);
     expect(recordScopesFor('manager')).toEqual(['mine', 'team']);
     expect(calendarScopesFor('hr')).toEqual(['mine', 'team', 'company']);
+  });
+});
+
+describe('positions', () => {
+  it('are trimmed, unique ignoring case and at most 50', () => {
+    expect(PositionsSchema.parse([' Clerk ', 'Counsel'])).toEqual(['Clerk', 'Counsel']);
+    expect(PositionsSchema.parse([])).toEqual([]);
+    const repeated = PositionsSchema.safeParse(['Clerk', 'clerk ']);
+    expect(repeated.success ? [] : repeated.error.issues[0].path).toEqual([1]);
+    expect(PositionsSchema.safeParse(['  ']).success).toBe(false);
+    expect(PositionsSchema.safeParse(['a'.repeat(101)]).success).toBe(false);
+    const many = Array.from({ length: 51 }, (_, index) => `Job ${index}`);
+    expect(PositionsSchema.safeParse(many.slice(1)).success).toBe(true);
+    expect(PositionsSchema.safeParse(many).success).toBe(false);
+  });
+});
+
+describe('managerRule', () => {
+  const candidate = (id: string, values: Partial<ManagerCandidate> = {}): ManagerCandidate => ({
+    id,
+    role: 'manager',
+    status: 'active',
+    departmentId: 'd',
+    ...values,
+  });
+  const people = [
+    candidate('a'),
+    candidate('gone', { status: 'inactive' }),
+    candidate('hr', { role: 'hr' }),
+    candidate('admin', { role: 'admin' }),
+    candidate('away', { departmentId: 'e' }),
+  ];
+  const employee = { id: null, role: 'employee' as const, departmentId: 'd' };
+
+  it('is fixed with one active manager and a choice with several', () => {
+    expect(managerRule(employee, people)).toEqual({ kind: 'fixed', managerId: 'a' });
+    expect(managerRule(employee, [...people, candidate('b')])).toEqual({
+      kind: 'choice',
+      managerIds: ['a', 'b'],
+    });
+  });
+
+  it('is free without a manager, a department or the role employee', () => {
+    const free = { kind: 'free' };
+    expect(managerRule({ ...employee, departmentId: 'f' }, people)).toEqual(free);
+    expect(managerRule({ ...employee, departmentId: null }, people)).toEqual(free);
+    expect(managerRule({ ...employee, id: 'a' }, people)).toEqual(free);
+    for (const role of ['manager', 'hr', 'admin'] as const) {
+      expect(managerRule({ ...employee, role }, people)).toEqual(free);
+    }
   });
 });
