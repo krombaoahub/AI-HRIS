@@ -9,7 +9,7 @@ export type IdParams = z.infer<typeof IdParamsSchema>;
 /** Query of endpoints that take none, and body of action endpoints (`{}`). */
 export const EmptyObjectSchema = z.object({}).strict();
 
-/** Every successful body except 204 and paged lists is `{ data }`. */
+/** Every successful body except 204, paged lists and profile pictures is `{ data }`. */
 export function envelope<T extends z.ZodTypeAny>(data: T) {
   return z.object({ data }).strict();
 }

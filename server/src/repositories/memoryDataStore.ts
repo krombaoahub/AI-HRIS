@@ -1,10 +1,14 @@
+import { MemoryAvatarStore, type AvatarStore } from './avatarStore';
 import { emptyDatabase, type Database, type DataStore } from './dataStore';
 
 export class MemoryDataStore implements DataStore {
   private state: Database;
   private queue: Promise<unknown> = Promise.resolve();
 
-  constructor(initial: Database = emptyDatabase()) {
+  constructor(
+    initial: Database = emptyDatabase(),
+    readonly avatars: AvatarStore = new MemoryAvatarStore(),
+  ) {
     this.state = initial;
   }
 

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createApp } from '../src/app';
 import { DatabaseSchema, emptyDatabase } from '../src/repositories/dataStore';
 import { MemoryDataStore } from '../src/repositories/memoryDataStore';
@@ -84,6 +84,33 @@ describe('seed', () => {
     for (const reason of ['Family visit', 'Family trip', 'Medical check-up']) {
       expect(marco).toContain(reason);
     }
+  });
+
+  it('gives nobody a picture, and --force removes the old ones from the store', async () => {
+    const at = '2026-12-29T02:00:00.000Z';
+    const store = await seeded(at);
+    expect(store.read().employees.every((item) => item.avatarVersion === null)).toBe(true);
+    const versions = [
+      '7d9f2c1e-3b5a-4c8d-9e0f-1a2b3c4d5e6f',
+      '8e0a3d2f-4c6b-4d9e-af10-2b3c4d5e6f70',
+    ];
+    for (const version of versions) await store.avatars.write(version, Buffer.from('picture'));
+    await store.mutate((draft) => {
+      versions.forEach((version, index) => (draft.employees[index].avatarVersion = version));
+    });
+
+    await seedDatabase(store, { ...options(at), force: true });
+    for (const version of versions) expect(await store.avatars.read(version)).toBeNull();
+
+    // A picture that cannot be removed does not fail the seed.
+    await store.mutate((draft) => void (draft.employees[0].avatarVersion = versions[0]));
+    const remove = vi.spyOn(store.avatars, 'remove').mockRejectedValue(new Error('locked'));
+    const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    await seedDatabase(store, { ...options(at), force: true });
+    expect(remove).toHaveBeenCalledWith(versions[0]);
+    expect(log).toHaveBeenCalledTimes(1);
+    remove.mockRestore();
+    log.mockRestore();
   });
 
   it('refuses a used data file unless forced, and always in production', async () => {

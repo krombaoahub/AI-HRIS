@@ -3,6 +3,7 @@ import { getLeaveBalances } from '@/api/leave';
 import { useCurrentUser } from '@/auth/useAuth';
 import { AdjustBalanceForm } from '@/components/AdjustBalanceForm';
 import { AppDialog } from '@/components/AppDialog';
+import { Avatar } from '@/components/Avatar';
 import { BalanceList } from '@/components/BalanceList';
 import { DetailList } from '@/components/DetailList';
 import { ResourceView } from '@/components/ResourceView';
@@ -56,6 +57,7 @@ export function EmployeeDetailsDialog({
       pending={pending}
       onClose={onClose}
     >
+      <Avatar person={employee} size="lg" />
       <DetailList details={employeeDetails(employee)} />
       {showBalances && <Balances employeeId={employee.id} onPending={setPending} />}
     </AppDialog>

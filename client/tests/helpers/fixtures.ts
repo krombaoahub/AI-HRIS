@@ -52,6 +52,7 @@ export function employee(role: Role, changes: Partial<FullEmployee> = {}): FullE
     departmentName: ENGINEERING.name,
     managerId: null,
     managerName: null,
+    avatarVersion: null,
     role,
     status: 'active',
     hireDate: '2024-03-04',

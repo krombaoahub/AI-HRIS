@@ -54,6 +54,8 @@ const directoryFields = {
   departmentName: z.string().nullable(),
   managerId: IdSchema.nullable(),
   managerName: z.string().nullable(),
+  /** Changes with every new profile picture; null without one. Used as `v` in the picture's URL. */
+  avatarVersion: IdSchema.nullable(),
 };
 
 /** What every signed-in user may see of an active colleague. */
@@ -112,7 +114,7 @@ export type UpdateEmployeeDTO = z.infer<typeof UpdateEmployeeSchema>;
 export const ResetPasswordSchema = z.object({ temporaryPassword: PasswordSchema }).strict();
 export type ResetPasswordDTO = z.infer<typeof ResetPasswordSchema>;
 
-/** The only profile field employees may change themselves, besides their password. */
+/** Employees may change this themselves, besides their password and profile picture. */
 export const UpdateProfileSchema = z.object({ phone: PhoneSchema }).strict();
 export type UpdateProfileDTO = z.infer<typeof UpdateProfileSchema>;
 

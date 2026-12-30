@@ -1,4 +1,5 @@
 import type { Employee, FullEmployee } from '@app/shared';
+import { Avatar } from '@/components/Avatar';
 import { TableScroll } from '@/components/TableScroll';
 import { Button } from '@/components/ui/button';
 import { EMPLOYEE_STATUS_LABELS } from '@/labels';
@@ -46,9 +47,12 @@ export function EmployeeTable({
         {employees.map((employee) => (
           <tr key={employee.id}>
             <td>
-              <Button variant="link" className="h-auto p-0" onClick={() => onSelect(employee)}>
-                {employee.name}
-              </Button>
+              <div className="flex items-center gap-2">
+                <Avatar person={employee} />
+                <Button variant="link" className="h-auto p-0" onClick={() => onSelect(employee)}>
+                  {employee.name}
+                </Button>
+              </div>
             </td>
             <td>{employee.position}</td>
             <td>{employee.departmentName ?? '-'}</td>

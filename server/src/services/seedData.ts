@@ -94,6 +94,7 @@ export function buildSeedDatabase(
       managerId: person.manager === null ? null : ids.get(person.manager) ?? null,
       hireDate: `${year - 2}-03-04`,
       phone: `+63 900 000 000${index + 1}`,
+      avatarVersion: null,
       createdAt: at,
       updatedAt: at,
     }),
