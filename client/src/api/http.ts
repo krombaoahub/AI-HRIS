@@ -45,7 +45,8 @@ function unexpected(status: number | null): never {
   return fail(new ApiRequestError(UNEXPECTED_MESSAGE, status, null, []));
 }
 
-function buildUrl(path: string, query: Query = {}): string {
+/** Address of an API path, also for what is not fetched here, such as the source of an image. */
+export function buildUrl(path: string, query: Query = {}): string {
   const params = new URLSearchParams();
   Object.entries(query).forEach(([name, value]) => {
     if (value !== undefined && value !== '') params.append(name, String(value));

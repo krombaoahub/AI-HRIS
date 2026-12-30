@@ -13,6 +13,7 @@ import { useForm } from '@/hooks/useForm';
 import { useNotice } from '@/hooks/useNotice';
 import { useSubmit } from '@/hooks/useSubmit';
 import { employeeDetails } from './employees/employeeDetails';
+import { ProfilePictureSection } from './profile/ProfilePictureSection';
 
 function PhoneForm({ user, onSaved }: { user: CurrentUser['user']; onSaved: () => void }) {
   const { setCurrent } = useAuth();
@@ -57,6 +58,7 @@ export function ProfilePage() {
           <DetailList details={employeeDetails(user)} />
         </Section>
         <div className="space-y-4">
+          <ProfilePictureSection user={user} notice={notice} />
           <Section title="Contact">
             <PhoneForm user={user} onSaved={() => notice.showSuccess('Profile saved.')} />
           </Section>
