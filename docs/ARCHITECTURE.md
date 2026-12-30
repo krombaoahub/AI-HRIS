@@ -4,9 +4,9 @@
 > **Rules:** `@backend` and `@frontend` must match these exact endpoints, Zod schemas, and JSON shapes.
 > If this document and `shared/` disagree on a schema, `shared/` wins.
 
-**Feature:** a task tracker that can list (filtered by status and priority), get, create, partially update and delete tasks.
+**Feature:** a Human Resource Information System (HRIS) with four roles (admin, HR, manager, employee): sign-in, employee directory, departments, leave with approvals and balances, a role-aware calendar, announcements, holidays, time in / time out, dashboard, audit log.
 
-**Out of scope:** authentication, users, pagination, search, custom sorting, CORS, and serving the client from Express.
+**Out of scope:** payroll, recruitment, file uploads, email, self-service password recovery, leave carry-over and proration, CORS, and serving the client from Express.
 
 ---
 
@@ -14,7 +14,7 @@
 
 - **Frontend:** React + TypeScript (Vite) in `client/`
 - **Backend:** Node.js + Express + TypeScript in `server/`
-- **Shared types and schemas:** `shared/`, imported as source by both packages (section 9). Nothing is duplicated.
+- **Shared types, schemas and rules:** `shared/src/`, imported as `@app/shared` by both packages (section 9). Nothing is duplicated.
 - **Validation:** Zod for `req.body`, `req.query` and `req.params`
 - **Base API prefix:** `/api/v1`
 - **TypeScript:** `strict: true`. Do not use `any`, `@ts-ignore` or `@ts-nocheck`.
@@ -27,6 +27,13 @@ The machine has **Node 14.21.3 and npm 6.14.18**, and neither will be upgraded.
 - Node 14 has no global `fetch`, `Response`, `Headers` or `structuredClone`, and no `Array.prototype.at` or `String.prototype.replaceAll`. Browser code may use `fetch`; server code and tests may not rely on it.
 - No packages that compile native code.
 
+### Dates and times
+
+- A **date** is a `YYYY-MM-DD` string with no zone. Compare with `<` and `>`. Never pass one through a local-time `Date`.
+- A **timestamp** is ISO 8601 UTC with milliseconds.
+- **Today** always means `dateInTimeZone(now, companyTimeZone)`. The company zone is server configuration; the client gets it from `CurrentUser`.
+- Use the helpers in `shared/src/dates.ts` on both sides. The client never uses the browser's own zone.
+
 ### Standard error response
 
 Every non-2xx API response has exactly these four keys, all required, and `status` equals the HTTP status:
@@ -35,592 +42,812 @@ Every non-2xx API response has exactly these four keys, all required, and `statu
 {
   "status": 400,
   "code": "VALIDATION_ERROR",
-  "message": "title: Title is required; dueDate: Due date must be a valid date in YYYY-MM-DD format",
+  "message": "name: Name is required; email: Must be a valid email address",
   "details": [
-    { "field": "title", "message": "Title is required" },
-    { "field": "dueDate", "message": "Due date must be a valid date in YYYY-MM-DD format" }
+    { "field": "name", "message": "Name is required" },
+    { "field": "email", "message": "Must be a valid email address" }
   ]
 }
 ```
 
-Every code other than `VALIDATION_ERROR` has an empty `details` array:
+Every code other than `VALIDATION_ERROR` has an empty `details` array and the fixed message from `ERROR_MESSAGES`. `ERROR_STATUS` in `shared/src/errors.ts` lists every code with its status. General codes:
 
-```json
-{ "status": 404, "code": "TASK_NOT_FOUND", "message": "Task not found", "details": [] }
-```
+| Code | Status | When |
+|---|---|---|
+| `VALIDATION_ERROR` | 400 | Zod rejects the body, query or params |
+| `INVALID_JSON` | 400 | body is not parseable, or is a top-level primitive |
+| `BAD_REQUEST` | 400 | any other 4xx raised by Express, such as the malformed URL `/api/v1/employees/%ZZ` |
+| `UNAUTHENTICATED` | 401 | no session cookie, or its session is unknown, expired or belongs to a deactivated employee |
+| `FORBIDDEN` | 403 | signed in, but the role or relationship does not allow it |
+| `SELF_ACTION_FORBIDDEN` | 403 | an action nobody may take on their own record |
+| `PASSWORD_CHANGE_REQUIRED` | 403 | the temporary password has not been replaced yet |
+| `ROUTE_NOT_FOUND` | 404 | no matching route, any method, inside or outside `/api/v1`, signed in or not |
+| `PAYLOAD_TOO_LARGE` | 413 | body over 100 kB |
+| `UNSUPPORTED_MEDIA_TYPE` | 415 | POST, PUT or PATCH without `Content-Type: application/json`, or with an unsupported charset or encoding |
+| `TOO_MANY_ATTEMPTS` | 429 | password throttling; has a `Retry-After` header in seconds |
+| `INTERNAL_ERROR` | 500 | anything unexpected |
 
-| Code | Status | When | Message |
-|---|---|---|---|
-| `VALIDATION_ERROR` | 400 | Zod rejects the body, query or params | from `formatValidationMessage` |
-| `INVALID_JSON` | 400 | body is not parseable, or is a top-level primitive | `Request body is not valid JSON` |
-| `BAD_REQUEST` | 400 | any other 4xx raised by Express or its parser, such as the malformed URL `/api/v1/tasks/%ZZ` | `The request could not be processed` |
-| `TASK_NOT_FOUND` | 404 | valid id, no such task | `Task not found` |
-| `ROUTE_NOT_FOUND` | 404 | no matching route, any method, inside or outside `/api/v1` | `Route not found` |
-| `PAYLOAD_TOO_LARGE` | 413 | body over the limit | `Request body is too large` |
-| `UNSUPPORTED_MEDIA_TYPE` | 415 | POST or PATCH body that is not `application/json`, or has an unsupported charset or encoding | `Content-Type must be application/json` |
-| `INTERNAL_ERROR` | 500 | anything unexpected | `An unexpected error occurred` |
-
-**Validation detail.** `details` has one `{ field, message }` entry per Zod issue, in Zod's order, built by `toErrorDetails`. `field` is the dotted path. Problems with the object as a whole use `body`, `query` or `params`, for example `{ "field": "body", "message": "Unrecognized key(s) in object: 'foo'" }`.
-
-`message` is the human-readable summary of the same entries, written as `<field>: <reason>` and joined by `; `. `formatValidationMessage` derives it from `toErrorDetails`, so the two always agree. Clients that need individual fields must read `details` and never parse `message`.
-
-One input can produce several entries: a PATCH of `{"foo":1}` reports both the unknown key and the missing fields. Tests should check that the relevant entry is present, not compare the whole array or message.
+**Validation detail.** `details` has one `{ field, message }` entry per Zod issue, in Zod's order, built by `toErrorDetails`. `field` is the dotted path; problems with the object as a whole use `body`, `query` or `params`. `message` is the same entries joined by `formatValidationMessage`. Clients read `details` and never parse `message`. One input can produce several entries, so tests check that the relevant entry is present, not the whole array.
 
 500 responses never include the original message or stack. The server logs them with `console.error`.
+
+### Security conventions
+
+| Topic | Rule |
+|---|---|
+| Passwords | `crypto.scrypt` (async), N=32768, r=8, p=1, 16-byte random salt, 64-byte key, `maxmem` 64 MB. Stored as `scrypt$N$r$p$<salt base64>$<key base64>`. Verify with the parameters in the stored string and `crypto.timingSafeEqual` |
+| Sessions | 32 random bytes as hex in the cookie; only the SHA-256 hex of the token is stored. Fixed lifetime, never extended. Expired sessions are purged at each login |
+| Cookie | `hris_session`; `HttpOnly`, `SameSite=Strict`, `Path=/api`, `Max-Age` = lifetime, `Secure` when `COOKIE_SECURE=true`. Cleared with the same attributes |
+| Current rights | every request reads the employee fresh from the store, so role changes and deactivation apply at once. Nothing about rights is stored in the session |
+| CSRF | `SameSite=Strict`, plus POST, PUT and PATCH **always** need `Content-Type: application/json`, even when the body is `{}`. A cross-origin page cannot send that, or a DELETE, without a preflight, and there are no CORS headers to allow one. This also covers other ports on `localhost`, which `SameSite` does not. No CSRF token is needed |
+| Login throttle | in memory, per IP plus email: after 5 failures within 15 minutes, further attempts get 429 until 15 minutes after the first failure, without checking the password. Success clears it. The same limit applies to `change-password`, per employee. Cap the map at 10,000 keys, dropping expired and then oldest ones |
+| Login failure | unknown email, wrong password and deactivated account give the same `INVALID_CREDENTIALS`. For an unknown email, still run scrypt against a dummy hash |
+| Secrets | hashes, tokens and passwords never appear in responses, logs or the audit log. Nothing is kept in `localStorage` |
 
 ---
 
 ## 2. Folder & Layer Structure
 
 ```
-my-fullstack-app/
+hris/
   docs/ARCHITECTURE.md
-  shared/                      no package.json, tsconfig.json or node_modules here
-    index.ts                   re-exports task.ts and error.ts
-    task.ts                    task, request and response schemas; inferred types
-    error.ts                   error codes, error schemas, validation error helpers
+  docs/history/                one file per engineer
+  shared/src/                  no package.json, tsconfig.json or node_modules in shared/
+    index.ts                   re-exports everything below
+    errors.ts  common.ts  dates.ts  permissions.ts  auth.ts  employees.ts  departments.ts
+    leave.ts  attendance.ts  holidays.ts  announcements.ts  calendar.ts  dashboard.ts  audit.ts
   server/
     package.json  package-lock.json  .npmrc  .gitignore
     tsconfig.json  tsconfig.build.json  vitest.config.ts
+    scripts/link-shared.cjs    makes @app/shared resolvable for the built code (section 9.3)
     src/
-      index.ts                 entry: config, repository, listen
+      index.ts                 entry: config, store, bootstrap admin, listen
+      seed.ts                  entry: demo data
       app.ts                   createApp(deps)
       config.ts                environment parsing
-      shared.ts                export * from '../../shared';
-      routes/taskRoutes.ts
-      controllers/taskController.ts
-      services/taskService.ts
-      repositories/taskRepository.ts          interface
-      repositories/inMemoryTaskRepository.ts
-      repositories/jsonFileTaskRepository.ts
-      middleware/errorHandler.ts              notFoundHandler, errorHandler
-      middleware/requestLogger.ts
-      middleware/requireJson.ts
-      utils/appError.ts  utils/asyncHandler.ts  utils/parseRequest.ts
-    tests/*.test.ts
-    data/tasks.json            created at runtime, git-ignored
+      routes/  controllers/  services/     one file per resource
+      services/access.ts       viewer rules: who sees what (section 3)
+      repositories/dataStore.ts            DataStore interface, Database types and schema
+      repositories/memoryDataStore.ts  repositories/jsonFileDataStore.ts
+      middleware/              requireAuth, requirePermission, requireJson, requestLogger, errorHandler
+      utils/                   appError, asyncHandler, parseRequest, password, sessionToken, cookies
+    tests/                     *.test.ts, plus helpers in tests/helpers/
+    data/hris.json             created at runtime, git-ignored
   client/
     package.json  package-lock.json  .npmrc  .gitignore
     index.html  tsconfig.json  vite.config.ts
     components.json  tailwind.config.cjs  postcss.config.cjs
     src/
-      main.tsx  App.tsx
-      styles.css               Tailwind layers and shadcn design tokens
-      labels.ts                display labels for status and priority
-      shared.ts                export * from '../../shared';
+      main.tsx  App.tsx  styles.css  labels.ts
       lib/utils.ts             cn()
       api/http.ts              request wrapper, ApiRequestError
-      api/tasks.ts             one function per endpoint the UI uses
-      hooks/useTasks.ts
-      components/TaskFilters.tsx  TaskForm.tsx  TaskList.tsx  TaskItem.tsx  StatusBadge.tsx
-      components/EditTaskDialog.tsx  DeleteTaskDialog.tsx
-      components/ui/           shadcn components: alert.tsx  alert-dialog.tsx  badge.tsx  button.tsx
-                               card.tsx  dialog.tsx  input.tsx  label.tsx  native-select.tsx
-                               skeleton.tsx  textarea.tsx
-      pages/TasksPage.tsx
-    tests/setup.ts             owned by frontend
-    tests/*.test.ts(x)
+      api/*.ts                 one file per resource, one function per endpoint
+      auth/                    AuthProvider, useAuth, route guards
+      hooks/                   useResource and feature hooks
+      components/              layout and shared parts; components/ui/ for shadcn
+      pages/                   one file per route
+    tests/setup.ts  tests/*.test.ts(x)
 ```
 
-Ownership: backend owns `server/`, frontend owns `client/`, QA owns `*.test.ts` and `*.test.tsx`. Backend and frontend must deliver a working test runner, including config and `client/tests/setup.ts`, because QA only writes test files.
+**Ownership.** Backend changes only `server/`, frontend only `client/`. **Neither edits `shared/` or this document during parallel work**; report contract problems to the Tech Lead instead. Both deliver a working test runner and their own tests; QA adds or extends test files. History files: `docs/history/2026-12-29-hris-backend.md`, `docs/history/2026-12-29-hris-frontend.md` and `docs/history/2026-12-29-hris-qa.md`, each written only by its owner.
 
 - `.npmrc` in both packages: `save-exact=true`
-- `server/.gitignore`: `node_modules`, `dist`, `data`
-- `client/.gitignore`: `node_modules`, `dist`
+- `server/.gitignore`: `node_modules`, `dist`, `data`. `client/.gitignore`: `node_modules`, `dist`
 
 ### Backend layers
 
 | Layer | Responsibility | Must not |
 |---|---|---|
-| `routes/` | map method and path to a controller through `asyncHandler` | contain logic |
-| `controllers/` | validate with `parseRequest`, call the service, set status and headers, wrap results in `{ data }` | touch the repository |
-| `services/` | ids, timestamps, merging, `TASK_NOT_FOUND` | know about Express |
-| `repositories/` | storage, filtering, ordering | know about HTTP |
+| `routes/` | map method and path to middleware and a controller | contain logic |
+| `controllers/` | validate with `parseRequest`, call the service, set status, headers and cookies, wrap in `{ data }` | touch the store |
+| `services/` | authorization on records, business rules, redaction, DTO mapping, audit entries | know about Express |
+| `repositories/` | storage and atomic writes | know about HTTP or roles |
 
 ```ts
-// utils/appError.ts: status comes from ERROR_STATUS[code]
+// utils/appError.ts: status from ERROR_STATUS[code], message from ERROR_MESSAGES[code] by default
 class AppError extends Error {
-  constructor(readonly code: ErrorCode, message: string, readonly details: ErrorDetail[] = [])
+  constructor(readonly code: ErrorCode, message?: string, readonly details?: ErrorDetail[])
 }
 
-// utils/parseRequest.ts: on failure throws
-// AppError('VALIDATION_ERROR', formatValidationMessage(error, location), toErrorDetails(error, location))
+// utils/parseRequest.ts: on failure throws VALIDATION_ERROR built with the shared helpers
 function parseRequest<S extends z.ZodTypeAny>(
   schema: S, value: unknown, location: RequestLocation): z.output<S>;
 
-// repositories/taskRepository.ts
-interface TaskRepository {
-  findAll(filter: TaskListQuery): Promise<Task[]>;            // filtered and ordered per section 5
-  findById(id: string): Promise<Task | null>;
-  create(task: Task): Promise<Task>;
-  update(id: string, apply: (current: Task) => Task): Promise<Task | null>;
-  delete(id: string): Promise<boolean>;                       // false if absent
+// repositories/dataStore.ts
+interface DataStore {
+  read(): Readonly<Database>;                                      // callers must not modify it
+  mutate<T>(change: (draft: Database) => T): Promise<T>;           // serialized and atomic
 }
-
-// repositories/inMemoryTaskRepository.ts
-class InMemoryTaskRepository implements TaskRepository { constructor(initial?: Task[]) }
-
-// repositories/jsonFileTaskRepository.ts
-class JsonFileTaskRepository implements TaskRepository {
-  static open(filePath: string): Promise<JsonFileTaskRepository>;
-}
-
-// middleware/requestLogger.ts
-function requestLogger(log: (line: string) => void): express.RequestHandler;
 
 // app.ts: does not listen
 interface AppDependencies {
-  taskRepository: TaskRepository;
+  store: DataStore;
+  companyTimeZone: string;
   now?: () => Date;                     // default: () => new Date()
-  generateId?: () => string;            // default: crypto.randomUUID
-  logRequest?: (line: string) => void;  // default: omitted, no request logging
+  scryptCost?: number;                  // default 32768; tests pass 1024
+  sessionTtlMs?: number;                // default 12 hours
+  cookieSecure?: boolean;               // default false
+  logRequest?: (line: string) => void;  // default: no request logging
 }
 function createApp(deps: AppDependencies): express.Express;
 ```
 
-- `update` takes a function so that reading and writing happen as one step, and concurrent PATCHes cannot lose each other's changes.
-- Repositories return copies. Changing a returned object must not change stored state.
-- `crypto.randomUUID` exists at runtime in Node 14.17+. If `@types/node@14.18.63` lacks its type, use `uuid@9.0.1` with `@types/uuid@9.0.8` instead, and report it.
+- **Every change runs its checks inside `mutate`**, on the draft: that the actor still exists, is active and still has the right, then record rules, then conflicts. Checking before `mutate` alone lets two requests slip past each other, for example two admins deactivating each other.
+- `change` is synchronous. Hash passwords before calling `mutate`. If it throws, nothing changes.
+- The audit entry is added in the same `mutate` as the change it describes.
+- `crypto.randomUUID` exists at runtime in Node 14.17+. If `@types/node@14.18.63` lacks its type, use `uuid@9.0.1` with `@types/uuid@9.0.8`, and report it.
 - Use unprefixed built-in imports, for example `import { promises as fs } from 'fs'`.
 
 ### `createApp` order
 
 1. `app.disable('x-powered-by')`, `app.disable('etag')`, `app.set('query parser', 'simple')`.
-2. `requestLogger(deps.logRequest)`, only if `logRequest` was given. It comes before all other middleware so that errors and unknown routes are logged too.
-3. On `/api/v1`: middleware that sets `Cache-Control: no-store`.
-4. On `/api/v1/tasks`: `requireJson`, then `express.json({ limit: '100kb' })`, then the task router.
-5. `notFoundHandler`, which passes on `AppError('ROUTE_NOT_FOUND', 'Route not found')`.
-6. `errorHandler`, last.
+2. `requestLogger`, only if `logRequest` was given.
+3. On `/api/v1`: set `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`.
+4. `app.options('*')` passes on `ROUTE_NOT_FOUND`. Without it Express answers OPTIONS itself with 200.
+5. The resource routers.
+6. `notFoundHandler`, then `errorHandler`, last.
 
-`requestLogger` writes one line when the response emits `finish`, in the form `<method> <path> <status> <duration>ms`, for example `GET /api/v1/tasks 200 3.2ms`.
+Attach middleware **per route**, never with `router.use`, so that unknown paths give 404 and not 401. Each route's chain, which is also the order of checks:
 
-- The path is `req.originalUrl` up to the first `?`. Never log the query string, headers or body.
-- The duration is measured with `process.hrtime.bigint()` and shown with one decimal.
-- `index.ts` passes `logRequest: (line) => console.log(line)`. Tests omit it and stay quiet. It adds no dependency.
+| Step | Check | Failure |
+|---|---|---|
+| 1 | `requireAuth` (all but login and logout) | 401 `UNAUTHENTICATED` |
+| 2 | temporary password replaced (all but `/auth/*`) | 403 `PASSWORD_CHANGE_REQUIRED` |
+| 3 | `requirePermission(p)`, where section 5 names one | 403 `FORBIDDEN` |
+| 4 | `requireJson`, then `express.json({ limit: '100kb' })`, for POST, PUT, PATCH | 415, 400 `INVALID_JSON`, 413 |
+| 5 | `:id`, then query or body | 400 `VALIDATION_ERROR` |
+| 6 | the record exists and the viewer may know about it | 404 |
+| 7 | the viewer may do this to this record | 403 |
+| 8 | references, then conflicts | 404, 409 |
 
-`requireJson` acts on POST and PATCH only. A request without a body continues, and its body is then validated as `{}`, so a PATCH without a body gives 400 `VALIDATION_ERROR`, not 415. Otherwise it fails with 415 when `req.is('application/json') === false`.
+`requireJson` looks at the `Content-Type` header itself and fails with 415 when its media type is missing or not `application/json`. Do not use `req.is`, which returns `null` for requests without a body. An empty body with the right header is validated as `{}`.
 
-`Content-Length: 0` counts as no body, whatever the `Content-Type`. Check for it explicitly before calling `req.is`, which returns `null` when there are no body headers at all but `false` for `Content-Length: 0`.
+`requestLogger` writes `<method> <path> <status> <duration>ms` on `finish`, for example `GET /api/v1/employees 200 3.2ms`. The path is `req.originalUrl` up to the first `?`. Never log the query, headers or body. Measure with `process.hrtime.bigint()`, one decimal.
 
-`taskRoutes.ts` has an explicit OPTIONS handler for `/` and `/:id` that passes on `ROUTE_NOT_FOUND`, without validating the id. Without it, Express answers OPTIONS itself with 200.
-
-`errorHandler` treats the error as `unknown` and narrows it with type guards:
-
-1. `AppError`: use its code, message and details.
-2. `type === 'entity.parse.failed'`: `INVALID_JSON`.
-3. `type === 'entity.too.large'`: `PAYLOAD_TOO_LARGE`.
-4. numeric `status` 415: `UNSUPPORTED_MEDIA_TYPE`.
-5. any other numeric `status` from 400 to 499: `BAD_REQUEST`.
-6. otherwise: log it and return `INTERNAL_ERROR`.
-
-Cases 2 to 6 use the fixed messages from section 1 and `details: []`.
-
-If `res.headersSent` is true, call `next(err)` instead.
+`errorHandler` treats the error as `unknown` and narrows it with type guards: `AppError`; `type === 'entity.parse.failed'` gives `INVALID_JSON`; `type === 'entity.too.large'` gives `PAYLOAD_TOO_LARGE`; status 415 gives `UNSUPPORTED_MEDIA_TYPE`; any other status 400 to 499 gives `BAD_REQUEST`; anything else is logged and gives `INTERNAL_ERROR`. If `res.headersSent`, call `next(err)` instead.
 
 ---
 
 ## 3. Data Models & Database Schema
 
-### `Task`
+### Stored records
 
-| Field | Type | Constraints | Set by |
-| :--- | :--- | :--- | :--- |
-| `id` | `string` (UUID v4) | primary key | server |
-| `title` | `string` | trimmed, 1 to 120 characters | client, required |
-| `description` | `string` | trimmed, 0 to 2000 characters, never null | client, default `""` |
-| `status` | `'pending' \| 'in_progress' \| 'done'` | | client, default `'pending'` |
-| `priority` | `'low' \| 'medium' \| 'high'` | | client, default `'medium'` |
-| `dueDate` | `string \| null` | real calendar date, `YYYY-MM-DD` | client, default `null` |
-| `createdAt` | `string` | ISO 8601 UTC with milliseconds, `2026-12-28T12:00:00.000Z` | server |
-| `updatedAt` | `string` | same format; equals `createdAt` on creation | server |
+All ids are UUID v4, set by the server. Text limits are in the shared input schemas. Response-only fields (names, `canManage`, `isStale` and so on) are computed, never stored.
 
-- Length is JavaScript `string.length`, measured after trimming.
-- `dueDate` is a date with no time or time zone. Past dates are allowed. Never convert it through a local-time `Date`; display the string as is.
+| Collection | Fields |
+|---|---|
+| `employees` | `id, name, email` (lower case, unique)`, passwordHash, mustChangePassword, role, status, position, departmentId?, managerId?, hireDate, phone, createdAt, updatedAt` |
+| `sessions` | `tokenHash, employeeId, createdAt, expiresAt` |
+| `departments` | `id, name` (unique, ignoring case) |
+| `leaveRequests` | `id, employeeId, type, startDate, endDate, dayPart, days, reason, status, decidedById?, decidedAt?, decisionNote, createdAt, updatedAt` |
+| `leaveAdjustments` | `id, employeeId, year, type, days, reason, byId, at` |
+| `attendance` | `id, employeeId, workDate, timeIn, timeOut?, correction?` where `correction` is `{ byId, at, reason }` |
+| `holidays` | `id, date` (unique)`, name` |
+| `announcements` | `id, title, body, audience, startDate?, endDate?, authorId, createdAt, updatedAt` |
+| `auditLog` | `id, at, actorId, actorName, action, targetId, summary` |
+
+`?` marks a nullable field; it is stored as `null`, never left out. An employee is also the login account. Employees are never deleted, only deactivated, so references by id stay valid.
+
+### Permission matrix
+
+Defined once in `shared/src/permissions.ts`. The server enforces it; the client only uses it to hide what would fail. Rows without a permission name are rules, implemented in the shared helper or section named.
+
+| Permission or rule | employee | manager | hr | admin |
+|---|---|---|---|---|
+| Own profile, leave, attendance; active directory (basic); departments; holidays | yes | yes | yes | yes |
+| `team.view`: full records of **direct reports** | | yes | yes | yes |
+| `company.view`: full records of everyone | | | yes | yes |
+| `leave.decideTeam`: decide for direct reports | | yes | yes | yes |
+| `leave.decideAll`: decide and cancel for anyone but yourself | | | yes | yes |
+| `leave.adjustBalances`, `attendance.correct`: anyone but yourself | | | yes | yes |
+| `announcements.manageDepartment`: own department only (`canUseAudience`) | | yes | yes | yes |
+| `announcements.manageAll`: any audience | | | yes | yes |
+| `employees.manage`: hr, manager and employee accounts (`canManageRole`) | | | yes | yes |
+| `employees.manageAdmins`: admin accounts, granting admin | | | | yes |
+| `departments.manage`, `holidays.manage` | | | yes | yes |
+| `audit.view` | | | | yes |
+| Calendar scopes (`calendarScopesFor`) | mine, team | mine, team | all | all |
+| Leave and attendance scopes (`recordScopesFor`) | mine | mine, team | all | all |
+
+**Direct report** means `employee.managerId === viewer.id`. It is not transitive.
+
+### Visibility rules: `services/access.ts`
+
+Implement these once and use them in every service.
+
+- `canSeeFull(viewer, employee)`: it is yourself, or you have `company.view`, or you have `team.view` and it is your direct report.
+- **Hidden means 404.** If the viewer cannot see a leave request in full, every endpoint for it returns `LEAVE_REQUEST_NOT_FOUND`, the same as an unknown id. If they can see it but may not act on it, 403.
+- Active employees are visible to everybody, so refusing access to a colleague's balance is 403. Deactivated employees give 404 to viewers without `employees.manage`, except yourself.
+
+### Account rules
+
+| Rule | Error |
+|---|---|
+| `canManageRole(actor.role, target.role)` for edit, deactivate, reactivate, reset | 403 `FORBIDDEN` |
+| `canManageRole(actor.role, newRole)` when creating or changing a role | 403 `FORBIDDEN` |
+| Changing your own role to a different one, deactivating, or resetting your own password | 403 `SELF_ACTION_FORBIDDEN` |
+| Removing the last active admin (kept as a safeguard behind the rule above) | 409 `LAST_ADMIN` |
+| Email already used, by an active or inactive employee | 409 `EMAIL_TAKEN` |
+| Unknown `departmentId` | 404 `DEPARTMENT_NOT_FOUND` |
+| `managerId` unknown, inactive, or `canHaveReports(role)` is false | 409 `INVALID_MANAGER` |
+| `managerId` is the employee, or somewhere below them | 409 `REPORTING_CYCLE` |
+| Deactivating, or changing the role to employee, while having **active** direct reports | 409 `HAS_DIRECT_REPORTS` |
+
+Check them in this order. On PATCH, check the manager only when `managerId` changes. Self-rules come before `canManageRole`.
+
+- **Deactivating** deletes the person's sessions and cancels their pending leave. An open attendance entry stays for HR to correct. Deactivating twice, or reactivating an active person, returns 200 and changes nothing. A reactivated person whose manager is no longer valid gets `managerId: null`.
+- **Resetting a password** sets `mustChangePassword`, deletes the person's sessions and clears their change-password throttle. New accounts also start with `mustChangePassword: true`.
+- **Changing your own password** clears `mustChangePassword` and deletes your other sessions, keeping the current one.
+
+### Leave rules
+
+- **Days** are counted with `countLeaveDays`: Monday to Friday, without holidays; half days count 0.5.
+- **Balance** per employee, type and year is computed, never stored: `entitled` (`YEARLY_ENTITLEMENT`) + `adjusted` (sum of adjustments) - `used` (approved days) - `pending` (pending days) = `available`. Pending requests therefore reserve days. `unpaid` has no balance. A request belongs to the year of its dates, and cannot span two years.
+- **Filing** checks, in order: start at least today - `MAX_BACKDATE_DAYS` and year at most next year, else `LEAVE_DATE_NOT_ALLOWED`; days above 0, else `NO_WORKING_DAYS`; no `leaveConflicts` with your pending or approved requests, else `LEAVE_OVERLAP`; `days <= available`, else `INSUFFICIENT_BALANCE`.
+- **Deciding** needs, in order: visible, not your own (`SELF_ACTION_FORBIDDEN`), allowed (`FORBIDDEN`), pending (`LEAVE_ALREADY_DECIDED`). Approving recounts `days` with the current holidays, which may give `NO_WORKING_DAYS` or, if the count grew, `INSUFFICIENT_BALANCE`; the request then stays pending. After approval `days` never changes.
+- **Cancelling** your own: while pending, or approved with a start date after today. Someone else's: with `leave.decideAll`, while pending or approved, at any time. A manager cancelling a report's request gets 403. Any other state gives `LEAVE_NOT_CANCELLABLE`. The days return to the balance. The decision fields are kept.
+- `canDecide` and `canCancel` in responses follow exactly these rules.
+- **Adjusting** your own balance gives `SELF_ACTION_FORBIDDEN`. A reduction that would make `available` negative gives `INSUFFICIENT_BALANCE`.
+
+### Attendance rules
+
+- Time in and time out use the server's clock only; neither accepts a time.
+- `workDate` is the company-zone date of `timeIn`. A shift past midnight stays one entry on the day it began.
+- Several entries per day are allowed. An entry open for more than `STALE_AFTER_HOURS` is **stale**.
+
+| Situation | Time in | Time out |
+|---|---|---|
+| Nothing open | new entry | 409 `NOT_TIMED_IN` |
+| Open entry, not stale | 409 `ALREADY_TIMED_IN` | closes it |
+| Only stale entries open | new entry; the stale one stays for HR | 409 `ATTENDANCE_ENTRY_STALE` |
+
+- `state`: `working` if there is a non-stale open entry; else `finished` if a closed entry has `workDate` today; else `not_started`.
+- **Corrections** (hr, admin; never your own, `SELF_ACTION_FORBIDDEN`): `timeOut` after `timeIn`, at most `MAX_ENTRY_HOURS` apart, and nothing in the future, else `ATTENDANCE_TIME_INVALID`. No overlap with the person's other entries, else `ATTENDANCE_OVERLAP`; treat an open entry as ending now, or at its own `timeIn` if stale. Touching ends do not overlap. A new `timeIn` recomputes `workDate`. Only the latest correction is kept on the entry; the audit log has them all.
+
+### Calendar rules
+
+First select people by scope, then redact each request for the viewer. The same rules feed `outToday` on the dashboard.
+
+| Scope | People whose leave is considered | Announcements |
+|---|---|---|
+| `mine` | the viewer | addressed to or written by the viewer |
+| `team` | the viewer, own department, direct reports | same |
+| `company` (hr, admin) | everyone | all |
+
+| Leave request of | Returned as |
+|---|---|
+| anyone with `canSeeFull` (yourself, direct reports, or everybody for hr and admin) | `kind: "leave"` if pending or approved |
+| any other colleague | `kind: "absence"` if approved, otherwise **nothing** |
+
+- Rejected and cancelled requests never appear, nor does leave of deactivated employees.
+- `absence` has no type, reason, status or request id. **Redaction happens on the server**; the client never receives the hidden data.
+- With no department, `team` is the viewer plus direct reports. Two people without a department are not colleagues.
+- Only dated announcements appear. All holidays in range appear, in every scope.
+- Items overlap the range; their own dates are not clipped. Order: `startDate`, then kind (holiday, announcement, leave, absence), then name or title, then id. Compare with `<` and `>`.
+
+### Announcement rules
+
+- **Visible** when `isAddressedTo(audience, viewer)`, or the viewer wrote it, or has `announcements.manageAll`. Otherwise 404.
+- **`canManage`**: `announcements.manageAll`, or `announcements.manageDepartment` and written by the viewer and `canUseAudience(viewer, audience)`.
+- Creating or updating to an audience that fails `canUseAudience` gives 403. Unknown department ids give `DEPARTMENT_NOT_FOUND`.
 
 ### Persistence: one JSON file
 
 ```json
-{ "version": 1, "tasks": [] }
+{ "version": 1, "employees": [], "sessions": [], "departments": [], "leaveRequests": [], "leaveAdjustments": [], "attendance": [], "holidays": [], "announcements": [], "auditLog": [] }
 ```
 
-`JsonFileTaskRepository` is used by the running server, `InMemoryTaskRepository` by API tests.
+`JsonFileDataStore` is used by the running server, `MemoryDataStore` by API tests. Both serialize `mutate`.
 
-- `open` creates the parent directory if needed. A missing file means no tasks, and the file is first written on the first change.
-- Validate existing content with a server-local Zod schema: `version` literal 1, `tasks` an array of `TaskSchema`. If the file is unreadable or invalid, `open` rejects, `index.ts` logs the path and reason and exits with code 1, and **the file is left untouched**.
+- `JsonFileDataStore.open(filePath)` creates the parent directory if needed. A missing file means an empty database, first written on the first change.
+- Validate existing content with a server-local Zod schema. If the file is unreadable or invalid, `open` rejects, `index.ts` logs the path and reason and exits with code 1, and **the file is left untouched**.
 - Reads come from memory. Changes run one at a time through a promise queue.
-- Each change builds the next state, writes it to `<file>.tmp`, flushes it with `FileHandle.sync()`, closes it, and renames it over `<file>`. Only then does the in-memory state change.
-- If writing fails, memory stays as it was, the request returns 500, and the queue continues with the next change.
+- Each change runs on a deep copy (`JSON.parse(JSON.stringify(state))`), writes it to `<file>.tmp`, flushes it with `FileHandle.sync()`, closes it, and renames it over `<file>`. Only then does the in-memory state change.
+- If the change throws or writing fails, memory stays as it was, the caller gets the error, and the queue continues.
 - On Windows a rename can fail briefly while another process holds the file. On `EPERM`, `EACCES` or `EBUSY`, retry up to 5 times, waiting 20 ms, 40 ms, 60 ms and so on.
-- An update or delete of a missing id does not write.
-- Only one server process may use a data file.
+- A service that finds nothing to change should not call `mutate`.
+- The audit log keeps the newest 10,000 entries. Only one server process may use a data file.
 
 ---
 
 ## 4. Shared TypeScript Interfaces & Zod Schemas
 
-The code is in `shared/task.ts` and `shared/error.ts`. Types are inferred from the schemas.
+The code is in `shared/src/`. Types are inferred from the schemas and share their name without `Schema`; request bodies end in `DTO` or `Input`. All object schemas are strict: unknown keys are rejected in requests and responses.
 
-| Export | Used for | Inferred type |
+| File | Schemas | Helpers and constants |
 |---|---|---|
-| `TaskSchema` | entity and stored data | `Task` |
-| `TaskEnvelopeSchema` | single-task responses, `{ data: Task }` | `TaskEnvelope` |
-| `TaskListEnvelopeSchema` | list response, `{ data: Task[] }` | `TaskListEnvelope` |
-| `CreateTaskSchema` | POST body, both UI forms | `CreateTaskInput` (before parsing), `CreateTaskDTO` (after) |
-| `UpdateTaskSchema` | PATCH body | `UpdateTaskDTO` |
-| `TaskListQuerySchema` | list query | `TaskListQuery` |
-| `TaskIdParamsSchema` | `:id` param | `TaskIdParams` |
-| `TaskStatusSchema`, `TaskPrioritySchema` | enums; `.options` gives the values | `TaskStatus`, `TaskPriority` |
-| `ApiErrorSchema`, `ErrorCodeSchema` | error response | `ApiError`, `ErrorCode` |
-| `ErrorDetailSchema` | one entry of `details` | `ErrorDetail` |
+| `errors.ts` | `ApiErrorSchema`, `ErrorDetailSchema`, `ErrorCodeSchema` | `ERROR_STATUS`, `ERROR_MESSAGES`, `toErrorDetails`, `formatValidationMessage`, type `RequestLocation` |
+| `common.ts` | `IdSchema`, `IdParamsSchema`, `EmptyObjectSchema`, `YearSchema`, `YearQuerySchema` | `envelope(schema)`, `requiredText`, length limits |
+| `dates.ts` | `IsoDateSchema`, `IsoDateTimeSchema` | `addDays`, `eachDate`, `inclusiveDays`, `dayOfWeek`, `isWorkingDay`, `rangesOverlap`, `dateInTimeZone`, `timeInTimeZone`, `zonedDateTimeToIso`, `isValidTimeZone`, `isRealDate`, `checkDateRange`, `MAX_RANGE_DAYS` |
+| `permissions.ts` | `RoleSchema`, `PermissionSchema`, `ScopeSchema` | `ROLE_PERMISSIONS`, `can`, `canManageRole`, `assignableRoles`, `canHaveReports`, `recordScopesFor`, `calendarScopesFor`, `defaultCalendarScope` |
+| `auth.ts` | `LoginSchema`, `ChangePasswordSchema`, `CurrentUserSchema` | |
+| `employees.ts` | `BasicEmployeeSchema`, `FullEmployeeSchema`, `EmployeeSchema` (union on `access`), `EmployeeStatusSchema`, `CreateEmployeeSchema`, `UpdateEmployeeSchema`, `ResetPasswordSchema`, `UpdateProfileSchema`, `EmployeeListQuerySchema`, `EmailSchema`, `PasswordSchema`, `PhoneSchema` | password length limits |
+| `departments.ts` | `DepartmentSchema`, `DepartmentInputSchema` | |
+| `leave.ts` | `LeaveRequestSchema`, `CreateLeaveRequestSchema`, `DecideLeaveRequestSchema`, `LeaveListQuerySchema`, `LeaveBalanceSchema`, `LeaveBalanceSummarySchema`, `LeaveBalanceQuerySchema`, `AdjustLeaveBalanceSchema`, `LeaveTypeSchema`, `BalanceLeaveTypeSchema`, `LeaveStatusSchema`, `DayPartSchema` | `YEARLY_ENTITLEMENT`, `MAX_BACKDATE_DAYS`, `hasBalance`, `countLeaveDays`, `leaveConflicts` |
+| `attendance.ts` | `AttendanceEntrySchema`, `AttendanceTodaySchema`, `AttendanceStateSchema`, `AttendanceListQuerySchema`, `CreateAttendanceEntrySchema`, `CorrectAttendanceEntrySchema` | `STALE_AFTER_HOURS`, `MAX_ENTRY_HOURS` |
+| `holidays.ts` | `HolidaySchema`, `HolidayInputSchema`, `HolidayListQuerySchema` | |
+| `announcements.ts` | `AnnouncementSchema`, `AnnouncementInputSchema`, `AudienceSchema` | `isAddressedTo`, `canUseAudience` |
+| `calendar.ts` | `CalendarSchema`, `CalendarItemSchema` (union on `kind`) and its four members, `CalendarQuerySchema` | |
+| `dashboard.ts` | `DashboardSchema`, `OutTodaySchema`, `HeadcountSchema` | |
+| `audit.ts` | `AuditEntrySchema`, `AuditPageSchema`, `AuditListQuerySchema`, `AuditActionSchema` | `AUDIT_PAGE_SIZE` |
 
-Also exported: `TITLE_MAX_LENGTH`, `DESCRIPTION_MAX_LENGTH`, `ERROR_STATUS`, `toErrorDetails`, `formatValidationMessage` and the type `RequestLocation`. Do not redeclare any of these in `client/` or `server/`.
-
-`UpdateTaskSchema` is deliberately not `CreateTaskSchema.partial()`: it has no defaults and rejects an empty object.
+Do not redeclare any of these in `client/` or `server/`.
 
 ---
 
 ## 5. REST API Contracts
 
-No endpoint requires authentication. Bodies are JSON in UTF-8, and successful bodies are wrapped in `data`. All `/api/v1` responses carry `Cache-Control: no-store`.
+Paths below are relative to `/api/v1`. Rules for all endpoints:
 
-| Method | Path | Success | Possible errors |
+- Successful bodies are `{ "data": ... }`, except 204 (no body) and the audit log. All responses carry `Cache-Control: no-store`.
+- Every endpoint needs a session except login and logout. The **Permission** column is checked before the body (section 2, order of checks); "-" means any signed-in user.
+- Beyond the errors listed, any endpoint can return 401, 403 `PASSWORD_CHANGE_REQUIRED`, 400, 413, 415 and 500 as described in sections 1 and 2.
+- Unknown body keys are rejected. Endpoints with a query schema also reject unknown, empty, repeated and invalid parameters; the others ignore the query string.
+- `{}` as body means exactly that (`EmptyObjectSchema`).
+- An unsupported method on a known path, including OPTIONS, returns 404 `ROUTE_NOT_FOUND`; there is no 405. HEAD follows GET.
+- POST that creates a record returns 201 without a `Location` header.
+- Names and titles sort ignoring case (compare lower-cased values with `<` and `>`), and every order ends with `id` ascending.
+
+### 5.1 Auth and profile
+
+| Method and path | Body | Success | Errors |
 |---|---|---|---|
-| GET | `/api/v1/tasks` | 200 `{ data: Task[] }` | 400, 500 |
-| GET | `/api/v1/tasks/:id` | 200 `{ data: Task }` | 400, 404, 500 |
-| POST | `/api/v1/tasks` | 201 `{ data: Task }` | 400, 413, 415, 500 |
-| PATCH | `/api/v1/tasks/:id` | 200 `{ data: Task }` | 400, 404, 413, 415, 500 |
-| DELETE | `/api/v1/tasks/:id` | 204, empty body | 400, 404, 500 |
+| POST `/auth/login` | `LoginSchema` | 200 `CurrentUser`, sets the cookie | 401 `INVALID_CREDENTIALS`, 429 |
+| POST `/auth/logout` | `{}` | 204, always, also without a session; clears the cookie | |
+| GET `/auth/me` | | 200 `CurrentUser` | |
+| POST `/auth/change-password` | `ChangePasswordSchema` | 204 | 400 `INVALID_CURRENT_PASSWORD`, 429 |
+| PATCH `/profile` | `UpdateProfileSchema` | 200 `CurrentUser` | |
 
-There is no PUT. An unsupported method on a known path, including OPTIONS, returns 404 `ROUTE_NOT_FOUND`; there is no 405. HEAD follows GET: same status and headers, no body.
+Login always starts a new session and never reuses a token sent by the client. If a valid session cookie came along, that session is deleted.
 
-Rules for all requests:
+```json
+{
+  "data": {
+    "user": {
+      "access": "full",
+      "id": "550e8400-e29b-41d4-a716-446655440000",
+      "name": "Elena Garcia",
+      "email": "employee@example.com",
+      "position": "Software Engineer",
+      "departmentId": "550e8400-e29b-41d4-a716-446655440010",
+      "departmentName": "Engineering",
+      "managerId": "550e8400-e29b-41d4-a716-446655440002",
+      "managerName": "Marco Cruz",
+      "role": "employee",
+      "status": "active",
+      "hireDate": "2024-03-04",
+      "phone": "+63 900 000 0004",
+      "createdAt": "2026-12-28T12:00:00.000Z",
+      "updatedAt": "2026-12-28T12:00:00.000Z"
+    },
+    "mustChangePassword": false,
+    "companyTimeZone": "Asia/Manila",
+    "today": "2026-12-29"
+  }
+}
+```
 
-- Unknown body keys are rejected with 400, including `id`, `createdAt` and `updatedAt`.
-- Checks run in this order: content type, JSON parsing, `:id`, body, existence of the task. The first failure is returned.
-- The body limit is 100 kB.
+### 5.2 Employees
 
-### `GET /api/v1/tasks`
+| Method and path | Permission | Body or query | Success | Errors |
+|---|---|---|---|---|
+| GET `/employees` | - | `EmployeeListQuerySchema` | 200 `Employee[]` | 403 when `status` is not `active` without `employees.manage` |
+| GET `/employees/:id` | - | | 200 `Employee` | 404 |
+| POST `/employees` | `employees.manage` | `CreateEmployeeSchema` | 201 `FullEmployee` | account rules |
+| PATCH `/employees/:id` | `employees.manage` | `UpdateEmployeeSchema` | 200 `FullEmployee` | 404, account rules |
+| POST `/employees/:id/deactivate` | `employees.manage` | `{}` | 200 `FullEmployee` | 404, account rules |
+| POST `/employees/:id/reactivate` | `employees.manage` | `{}` | 200 `FullEmployee` | 404, account rules |
+| POST `/employees/:id/reset-password` | `employees.manage` | `ResetPasswordSchema` | 204 | 404, account rules |
 
-Optional query parameters `status` and `priority`. When both are given, a task must match both. Unknown, repeated, empty (`?status=`) or invalid parameters return 400 `VALIDATION_ERROR`.
-
-Order: `createdAt` descending, then `id` ascending. Compare with `<` and `>`, not `localeCompare`. No matches returns 200 with an empty array.
+- Each entry is `FullEmployee` when `canSeeFull`, otherwise `BasicEmployee`. An unprivileged viewer can never find out a colleague's role, phone, hire date or status.
+- `search` matches name, email or position, ignoring case, as a substring. Order: name.
+- PATCH leaves omitted fields unchanged. `null` is accepted only for `departmentId` and `managerId`. `updatedAt` always changes. HR and admins may PATCH their own record, except their role.
 
 ```json
 {
   "data": [
     {
-      "id": "550e8400-e29b-41d4-a716-446655440000",
-      "title": "Set up Express server",
-      "description": "",
-      "status": "done",
-      "priority": "medium",
-      "dueDate": "2027-01-15",
-      "createdAt": "2026-12-28T12:00:00.000Z",
-      "updatedAt": "2026-12-28T12:00:00.000Z"
+      "access": "basic",
+      "id": "550e8400-e29b-41d4-a716-446655440005",
+      "name": "Ben Tan",
+      "email": "ben@example.com",
+      "position": "QA Engineer",
+      "departmentId": "550e8400-e29b-41d4-a716-446655440010",
+      "departmentName": "Engineering",
+      "managerId": "550e8400-e29b-41d4-a716-446655440002",
+      "managerName": "Marco Cruz"
     }
   ]
 }
 ```
 
-### `GET /api/v1/tasks/:id`
+### 5.3 Departments
 
-An id that is not a UUID returns 400 `VALIDATION_ERROR`; a UUID with no task returns 404 `TASK_NOT_FOUND`. Ids are matched case-sensitively.
+| Method and path | Permission | Body | Success | Errors |
+|---|---|---|---|---|
+| GET `/departments` | - | | 200 `Department[]`, by name | |
+| POST `/departments` | `departments.manage` | `DepartmentInputSchema` | 201 `Department` | 409 `DEPARTMENT_NAME_TAKEN` |
+| PUT `/departments/:id` | `departments.manage` | `DepartmentInputSchema` | 200 `Department` | 404, 409 `DEPARTMENT_NAME_TAKEN` |
+| DELETE `/departments/:id` | `departments.manage` | | 204 | 404, 409 `DEPARTMENT_IN_USE` |
 
-### `POST /api/v1/tasks`
+A department is in use while any employee, active or not, belongs to it, or any announcement's audience names it.
 
-Only `title` is required.
+### 5.4 Leave
+
+| Method and path | Permission | Body or query | Success | Errors |
+|---|---|---|---|---|
+| GET `/leave-requests` | - | `LeaveListQuerySchema` | 200 `LeaveRequest[]` | 403 for a scope not in `recordScopesFor(role)` |
+| GET `/leave-requests/:id` | - | | 200 `LeaveRequest` | 404 |
+| POST `/leave-requests` | - | `CreateLeaveRequestSchema` | 201 `LeaveRequest` | 409 filing rules |
+| POST `/leave-requests/:id/decision` | `leave.decideTeam` | `DecideLeaveRequestSchema` | 200 `LeaveRequest` | 404, 403, 409 deciding rules |
+| POST `/leave-requests/:id/cancel` | - | `{}` | 200 `LeaveRequest` | 404, 403, 409 `LEAVE_NOT_CANCELLABLE` |
+| GET `/leave-balances` | - | `LeaveBalanceQuerySchema` | 200 `LeaveBalanceSummary` | 404, 403 without `canSeeFull` |
+| POST `/leave-balances/adjustments` | `leave.adjustBalances` | `AdjustLeaveBalanceSchema` | 201 `LeaveBalanceSummary` | 404, 403 `SELF_ACTION_FORBIDDEN`, 409 `INSUFFICIENT_BALANCE` |
+
+- `scope`: `mine` is your own, `team` your direct reports, `company` everyone including you. The other filters narrow the scope; an `employeeId` outside it gives an empty list, not an error. `year` is the year of the dates.
+- Order: `startDate` descending, then `createdAt` descending.
+- The approvals page uses `status=pending` with the widest scope of the viewer, and shows those with `canDecide`.
+- You always file for yourself; there is no `employeeId` in the body.
 
 ```json
-{ "title": "  Build React dashboard ", "priority": "high" }
+{ "type": "vacation", "startDate": "2027-01-04", "endDate": "2027-01-06", "dayPart": "full", "reason": "Family trip" }
 ```
-
-Returns 201 with the header `Location: /api/v1/tasks/<id>`:
 
 ```json
 {
   "data": {
-    "id": "550e8400-e29b-41d4-a716-446655440001",
-    "title": "Build React dashboard",
-    "description": "",
+    "id": "550e8400-e29b-41d4-a716-446655440100",
+    "employeeId": "550e8400-e29b-41d4-a716-446655440000",
+    "employeeName": "Elena Garcia",
+    "departmentName": "Engineering",
+    "type": "vacation",
+    "startDate": "2027-01-04",
+    "endDate": "2027-01-06",
+    "dayPart": "full",
+    "days": 3,
+    "reason": "Family trip",
     "status": "pending",
-    "priority": "high",
-    "dueDate": null,
-    "createdAt": "2026-12-28T12:05:00.000Z",
-    "updatedAt": "2026-12-28T12:05:00.000Z"
+    "decidedByName": null,
+    "decidedAt": null,
+    "decisionNote": "",
+    "createdAt": "2026-12-29T02:00:00.000Z",
+    "updatedAt": "2026-12-29T02:00:00.000Z",
+    "canDecide": false,
+    "canCancel": true
   }
 }
 ```
 
-### `PATCH /api/v1/tasks/:id`
+Decision body: `{ "decision": "reject", "note": "Release week" }`.
+
+### 5.5 Calendar
+
+GET `/calendar?from=2026-12-28&to=2027-01-31&scope=team`, query `CalendarQuerySchema`, returns 200 `Calendar`. `from` and `to` are required, inclusive, and at most `MAX_RANGE_DAYS` apart. Without `scope`, the server uses `defaultCalendarScope(role)`. A scope not in `calendarScopesFor(role)` returns 403 `FORBIDDEN`. The response repeats the scope used.
+
+Seen by an employee whose colleague is on vacation:
 
 ```json
-{ "status": "done", "dueDate": null }
+{
+  "data": {
+    "from": "2026-12-28",
+    "to": "2027-01-31",
+    "scope": "team",
+    "items": [
+      {
+        "kind": "absence",
+        "startDate": "2026-12-29",
+        "endDate": "2026-12-30",
+        "employeeId": "550e8400-e29b-41d4-a716-446655440005",
+        "employeeName": "Ben Tan",
+        "dayPart": "full"
+      },
+      {
+        "kind": "holiday",
+        "startDate": "2027-01-01",
+        "endDate": "2027-01-01",
+        "holidayId": "550e8400-e29b-41d4-a716-446655440200",
+        "name": "New Year's Day"
+      }
+    ]
+  }
+}
 ```
 
-- Omitted fields are unchanged. Defaults are never applied.
-- `"dueDate": null` clears the due date. `"description": ""` clears the description. `null` for any other field returns 400.
-- `{}` or no body (including `Content-Length: 0`) returns 400 `VALIDATION_ERROR`.
-- Every successful PATCH sets `updatedAt` to the current time, even if no value changed. `id` and `createdAt` never change.
+For Ben's manager the first item is instead `kind: "leave"` with `requestId`, `departmentName`, `type`, `status`, `days` and `reason`.
 
-### `DELETE /api/v1/tasks/:id`
+### 5.6 Attendance
 
-Returns 204 with no body. Deleting the same task again returns 404 `TASK_NOT_FOUND`.
+| Method and path | Permission | Body or query | Success | Errors |
+|---|---|---|---|---|
+| GET `/attendance/today` | - | | 200 `AttendanceToday` | |
+| POST `/attendance/time-in` | - | `{}` | 200 `AttendanceToday` | 409 `ALREADY_TIMED_IN` |
+| POST `/attendance/time-out` | - | `{}` | 200 `AttendanceToday` | 409 `NOT_TIMED_IN`, `ATTENDANCE_ENTRY_STALE` |
+| GET `/attendance` | - | `AttendanceListQuerySchema` | 200 `AttendanceEntry[]` | 403 for a scope not in `recordScopesFor(role)` |
+| POST `/attendance` | `attendance.correct` | `CreateAttendanceEntrySchema` | 201 `AttendanceEntry` | 404 `EMPLOYEE_NOT_FOUND`, 403, 409 |
+| PATCH `/attendance/:id` | `attendance.correct` | `CorrectAttendanceEntrySchema` | 200 `AttendanceEntry` | 404, 403, 409 |
+
+- The list filters on `workDate` and uses the scopes of 5.4. Order: `workDate` descending, then `timeIn` descending.
+- PATCH with only `timeIn` on an open entry keeps it open. Entries cannot be deleted.
+
+```json
+{
+  "data": {
+    "date": "2026-12-29",
+    "serverTime": "2026-12-29T01:00:00.000Z",
+    "state": "working",
+    "openEntry": {
+      "id": "550e8400-e29b-41d4-a716-446655440300",
+      "employeeId": "550e8400-e29b-41d4-a716-446655440000",
+      "employeeName": "Elena Garcia",
+      "workDate": "2026-12-29",
+      "timeIn": "2026-12-29T01:00:00.000Z",
+      "timeOut": null,
+      "workedMinutes": null,
+      "isStale": false,
+      "correction": null
+    },
+    "entries": ["the same entry"],
+    "workedMinutes": 0,
+    "staleCount": 0
+  }
+}
+```
+
+(`entries` holds full entry objects; shortened here.)
+
+### 5.7 Holidays and announcements
+
+| Method and path | Permission | Body or query | Success | Errors |
+|---|---|---|---|---|
+| GET `/holidays` | - | `HolidayListQuerySchema` | 200 `Holiday[]`, by date | |
+| POST `/holidays` | `holidays.manage` | `HolidayInputSchema` | 201 `Holiday` | 409 `HOLIDAY_DATE_TAKEN` |
+| PUT `/holidays/:id` | `holidays.manage` | `HolidayInputSchema` | 200 `Holiday` | 404, 409 `HOLIDAY_DATE_TAKEN` |
+| DELETE `/holidays/:id` | `holidays.manage` | | 204 | 404 |
+| GET `/announcements` | - | | 200 visible `Announcement[]`, newest `createdAt` first | |
+| POST `/announcements` | `announcements.manageDepartment` | `AnnouncementInputSchema` | 201 `Announcement` | 403, 404 `DEPARTMENT_NOT_FOUND` |
+| PUT `/announcements/:id` | `announcements.manageDepartment` | `AnnouncementInputSchema` | 200 `Announcement` | 403, 404 |
+| DELETE `/announcements/:id` | `announcements.manageDepartment` | | 204 | 403, 404 |
+
+PUT replaces all fields in the body; every one is required. Changing holidays does not change the `days` of existing requests.
+
+```json
+{
+  "title": "Year-end party",
+  "body": "Join us in the main hall at 4 PM.",
+  "audience": { "type": "departments", "departmentIds": ["550e8400-e29b-41d4-a716-446655440010"] },
+  "startDate": "2026-12-30",
+  "endDate": "2026-12-30"
+}
+```
+
+The other audiences are `{ "type": "everyone" }` and `{ "type": "roles", "roles": ["manager", "hr"] }`.
+
+### 5.8 Dashboard and audit log
+
+GET `/dashboard` returns 200 `Dashboard`:
+
+| Field | Content |
+|---|---|
+| `attendance` | same as GET `/attendance/today` |
+| `leaveBalances` | the viewer, current year |
+| `myPendingRequests` | the viewer's own pending requests |
+| `pendingApprovals` | number of pending requests with `canDecide`; `null` without `leave.decideTeam` |
+| `outToday` | approved leave covering today of people in the viewer's **widest** calendar scope, themselves included, by name; one row per request. Empty when today is a weekend or holiday |
+| `upcomingHolidays` | next three from today on |
+| `announcements` | five newest visible with `endDate` null or not before today |
+| `headcount` | `active` employees; `onLeaveToday` distinct active employees with approved leave today (0 on weekends and holidays); `timedInNow` active employees with an open non-stale entry. `null` without `company.view` |
+
+GET `/audit-log` (permission `audit.view`, query `AuditListQuerySchema`) returns 200 `AuditPage`, newest first, `AUDIT_PAGE_SIZE` entries per page, page 1 by default. `total` counts all matches. A page past the end is an empty list.
+
+```json
+{
+  "data": [
+    {
+      "id": "550e8400-e29b-41d4-a716-446655440400",
+      "at": "2026-12-29T02:10:00.000Z",
+      "actorId": "550e8400-e29b-41d4-a716-446655440002",
+      "actorName": "Marco Cruz",
+      "action": "leave.approved",
+      "targetId": "550e8400-e29b-41d4-a716-446655440100",
+      "summary": "Approved vacation leave of Elena Garcia, 2027-01-04 to 2027-01-06"
+    }
+  ],
+  "total": 1
+}
+```
+
+Every action in `AuditActionSchema` is written when it succeeds. A PATCH that changes the role writes `employee.role_changed` in addition to `employee.updated` (the latter only if other fields changed). `employee.updated` names the changed fields, not their values. Deactivating writes only `employee.deactivated`, whose summary gives the number of requests it cancelled. For `auth.*` the target is the actor. The target of `leave.balance_adjusted` is the employee; otherwise it is the changed record. Only successful sign-ins are recorded.
 
 ---
 
 ## 6. Frontend Component & State Plan
 
-`TasksPage` is the only page, intended for `/tasks`. There is no router library: `App` renders `TasksPage` for every path, and Vite serves `index.html` for `/tasks` as well as `/`.
+### Routes
+
+`react-router-dom` with `BrowserRouter` (pass `future={{ v7_startTransition: true, v7_relativeSplatPath: true }}` to silence its warnings). Do not use its data routers, which need `Request` in tests. The page heading is the only `h1`.
+
+| Path | Nav label and `h1` | Needs | Content |
+|---|---|---|---|
+| `/login` | "Sign in" (not in nav) | signed out | labels "Email", "Password"; button "Sign in" |
+| `/change-password` | "Change password" (not in nav) | signed in | shown instead of every page while `mustChangePassword` |
+| `/` | "Dashboard" | - | time card, balances, approvals, out today, holidays, announcements, headcount |
+| `/calendar` | "Calendar" | - | below |
+| `/leave` | "Leave" | - | tabs My requests, Approvals |
+| `/attendance` | "Attendance" | - | time card, history, scope switch |
+| `/employees` | "Employees" | - | directory; management for hr, admin |
+| `/departments` | "Departments" | `departments.manage` | list and CRUD |
+| `/announcements` | "Announcements" | - | list; CRUD by `canManage` |
+| `/holidays` | "Holidays" | - | list by year; CRUD |
+| `/audit-log` | "Audit log" | `audit.view` | table, action filter, paging |
+| `/profile` | "My profile" (in the user area) | - | own record, phone, change password |
+
+A page the role may not use shows `h1` "No access" and "You do not have permission to view this page." An unknown path shows `h1` "Page not found". Signed out, every path goes to `/login` and returns to the requested in-app path afterwards.
+
+### Layout
+
+Sidebar `<nav aria-label="Main">` with links and icons; `aria-current="page"` on the active one. A "Skip to content" link comes first. Below `lg` the sidebar becomes a `Dialog` opened by the button "Open menu" and closes after navigation. The user area shows name, role label, the "My profile" link and the button "Sign out". On navigation, set `document.title` to `<h1> - HRIS` and move focus to the `h1` (`tabIndex={-1}`).
 
 ### API layer
 
-`api/http.ts` is the only file that calls `fetch`. It uses only `response.ok`, `response.status` and `response.json()`, and passes headers as plain objects, because `Response` and `Headers` do not exist in the test environment.
+`api/http.ts` is the only file that calls `fetch`. It uses only `response.ok`, `response.status` and `response.json()`, and passes headers as plain objects, because `Response` and `Headers` do not exist in the test environment. Pass `credentials: 'same-origin'`.
 
-- It sends `Content-Type: application/json` only when there is a body.
-- `deleteTask` succeeds only on exactly 204, and reads no body. Any other 2xx, such as an empty 200, is a failure.
-- For all other calls, the 2xx body is parsed with the matching envelope schema.
+- POST, PUT and PATCH always send `Content-Type: application/json` and a body, at least `{}`. GET and DELETE send neither.
+- Endpoints documented as 204 succeed only on exactly 204, and read no body. Any other 2xx, such as an empty 200, is a failure.
+- All other 2xx bodies are parsed with `envelope(schema)`, or `AuditPageSchema`.
+- Unset filters are left out of the URL.
 - Failures throw `ApiRequestError extends Error` with `status: number | null`, `code: ErrorCode | null` and `details: ErrorDetail[]`:
 
-| Situation | `status` | `code` | `details` | `message` |
-|---|---|---|---|---|
-| Error body matches `ApiErrorSchema` | from body | from body | from body | from body |
-| Any other non-2xx | HTTP status | `null` | `[]` | `The server could not be reached or returned an unexpected response.` |
-| `fetch` rejects | `null` | `null` | `[]` | same as above |
-| 2xx body is not JSON or fails its schema, or `deleteTask` gets a 2xx other than 204 | HTTP status | `null` | `[]` | same as above |
+| Situation | `status` | `code` | `message` |
+|---|---|---|---|
+| Error body matches `ApiErrorSchema` | from body | from body | from body |
+| Any other non-2xx | HTTP status | `null` | `The server could not be reached or returned an unexpected response.` |
+| `fetch` rejects | `null` | `null` | same as above |
+| 2xx body is not JSON or fails its schema, or a 204 endpoint gives another 2xx | HTTP status | `null` | same as above |
 
 **When the API is down**, the last row applies: on Node 14, the Vite 4.5.14 proxy answers 200 with an empty body, in both dev and preview. `response.ok` alone therefore never proves success.
 
-The UI displays `message`. Its per-field errors come from running the shared schemas before sending, so it does not need to display `details`.
+### State
 
-`api/tasks.ts` unwraps `data` and exports the following. The UI does not need GET by id.
+- `AuthProvider` loads `GET /auth/me` once: `loading`, `signedOut` (401), `signedIn`, or `error` with "Retry". It must not show the login page for other failures.
+- Any `UNAUTHENTICATED` response clears the user and goes to `/login` with the message "Your session has ended. Please sign in again." `PASSWORD_CHANGE_REQUIRED` reloads the current user.
+- On sign-out or user change, all loaded data is dropped. If sign-out itself fails, stay signed in and show the error.
+- `useResource(load, key)` returns `data`, `isLoading`, `error`, `reload`. It ignores outdated responses, sets no state after unmount, and keeps the old data visible during a reload after a change. A changed key shows the loading state.
+- After a successful change, reload; no optimistic updates. No data is cached between pages.
+- Gate UI with `can`, `canManageRole`, `assignableRoles`, `recordScopesFor`, `calendarScopesFor`, `canUseAudience` and the `canDecide`, `canCancel` and `canManage` flags. Never compare role names in components.
 
-```ts
-listTasks(query: TaskListQuery): Promise<Task[]>      // omits unset filters from the URL
-createTask(input: CreateTaskInput): Promise<Task>
-updateTask(id: string, input: UpdateTaskDTO): Promise<Task>
-deleteTask(id: string): Promise<void>
-```
-
-### `useTasks(filters: TaskListQuery)`
-
-Returns `tasks`, `isLoading`, `loadError: string | null`, `reload`, `createTask`, `updateTask` and `deleteTask`.
-
-- It loads on mount and whenever a filter value changes.
-- Responses to outdated requests are ignored, so quick filter changes always end with the latest filter's results. No state is set after unmount.
-- After a successful change it reloads the list with the current filters, so ordering and filtering stay the server's job. The current list stays visible during this reload. There are no optimistic updates.
-- Initial loads, filter changes and retries show the loading state instead of the list.
-- Mutation functions reject with `ApiRequestError`; components display the message.
-
-### Screen
-
-The UI uses the shadcn/ui design; its configuration is in 9.7. Top to bottom: page heading, "New task" card, "Tasks" heading, filters, page alert, list. The edit and delete dialogs open over the page. The texts and accessible names below are part of the contract, because tests query them.
-
-| Element | Requirement |
-|---|---|
-| Page heading | `h1` "Task Tracker" |
-| Create form | always visible in a `Card`: `h2` "New task" above `<form aria-label="New task">`, submit button "Add task" |
-| Edit form | in a `Dialog` (see Dialogs): `<form aria-label="Edit task">`, buttons "Save" and "Cancel" |
-| Form fields | labels "Title" (`Input`), "Description" (`Textarea`), "Status" and "Priority" (`NativeSelect`), "Due date" (`Input type="date"`) |
-| Tasks heading | visible `h2` "Tasks" with `tabIndex={-1}`, always rendered; it can receive focus after a dialog closes |
-| Filters | `NativeSelect`s labelled "Filter by status" and "Filter by priority", each with first option "All" (value `""`) |
-| Page alert | destructive `Alert` with `tabIndex={-1}`; it receives focus when a task turns out to be gone |
-| List | `<ul role="list" aria-label="Tasks">`, one `<li>` per task, each holding a `Card`. The explicit role keeps list semantics in Safari once bullets are removed |
-| Item | title as `h3`, description if not empty, `StatusBadge`, `Priority: <label>`, `Due YYYY-MM-DD` if set |
-| Item buttons | "Edit" and "Delete", with `aria-label` "Edit <title>" and "Delete <title>" |
-
-Display labels, defined in `labels.ts`: `pending` "Pending", `in_progress` "In progress", `done` "Done"; `low` "Low", `medium` "Medium", `high` "High". `StatusBadge` shows the label as text, never color alone, in a `Badge` with variant `outline` for pending, `secondary` for in progress and `default` for done.
-
-States of the list area:
+### Common screen rules
 
 | State | Display |
 |---|---|
-| Loading | one `role="status"` element containing the visually hidden (`sr-only`) text "Loading tasks..." and three card-shaped `Skeleton`s inside an `aria-hidden` wrapper |
-| Load failed | destructive `Alert` with the error message, and a "Retry" button outside the alert |
-| Empty, no filter active | dashed-border panel with a decorative icon and "No tasks yet. Add your first task above." |
-| Empty, filter active | same panel with "No tasks match the current filters." |
+| Loading | one `role="status"` with `sr-only` text "Loading..." and `aria-hidden` skeletons |
+| Load failed | destructive `Alert` (`role="alert"`) with the message, and a "Retry" button outside it |
+| Empty | dashed panel with the text from the tables below |
+| Change succeeded | text in a page-level `role="status"` element, for example "Leave request sent." |
 
-### Visual and accessibility rules
+- **Forms.** Labels are the field names below. On submit run the shared schema; show the first message per field below it, linked with `aria-describedby` and `aria-invalid="true"`, and send nothing. Use `noValidate` and no `maxLength`. Disable the submit button while pending, and guard with a ref. On failure keep the values and show the message in an `Alert` inside the form.
+- **Dialogs.** Radix `Dialog` for forms, `AlertDialog` for confirmations; the title is the accessible name and there is always a description. While pending, Escape, overlay and "Close" are ignored and all buttons are disabled. `AlertDialogAction` needs `event.preventDefault()`. Opened from state, so handle `onCloseAutoFocus`: return focus to the opening button, or to the `h1` if it is gone. Form state starts fresh on each open. No closing animations.
+- **Not found on change** (a `*_NOT_FOUND` code): close the dialog, show the message in a page `Alert`, reload.
+- **Tables** scroll inside their own container (`overflow-x-auto`, focusable, labelled). Pages work from 360 px wide without horizontal page scrolling.
+- **Accessibility.** WCAG AA contrast. `ring-2 ring-ring ring-offset-2` on `:focus-visible`. Icons from `lucide-react`, always `aria-hidden="true"`; every button has text. Colour is never the only cue. Long text wraps (`[overflow-wrap:anywhere]`), message bodies keep line breaks. `prefers-reduced-motion` turns animations off. Light theme only. Never use `dangerouslySetInnerHTML`.
+- Row buttons have visible text such as "Edit" and an `aria-label` that names the record: "Edit Ben Tan".
 
-- **Layout:** one centered column, `max-w-2xl`. Everything works from 360 px wide without horizontal scrolling. Status, priority and due date are stacked on narrow screens and share a row from the `sm` breakpoint. The two filters may share a row at any width.
-- **Long text:** titles, descriptions and alerts wrap anywhere (`[overflow-wrap:anywhere]`), including inside dialogs. Descriptions keep line breaks (`whitespace-pre-wrap`).
-- **Contrast:** WCAG AA. 4.5:1 for text, 3:1 for input borders and focus indicators. Use the token values in 9.7, which differ from stock shadcn where stock values fail.
-- **Focus:** every interactive element, plus the Tasks heading and page alert, shows `ring-2 ring-ring ring-offset-2` on `:focus-visible`.
-- **Icons:** from `lucide-react`, decorative only, always `aria-hidden="true"`. Every button keeps visible text, except the dialog's "Close" button, which has `sr-only` text.
-- **Motion:** `prefers-reduced-motion: reduce` turns off animations and transitions, including the skeleton pulse (see `styles.css` in 9.7).
-- **Theme:** light only. The `.dark` tokens exist but nothing applies the class, and there is no toggle.
-- **Error alerts:** the shadcn `Alert` already has `role="alert"`. Do not nest it in another alert or use it for anything that is not an error.
+Labels in `labels.ts`: roles "Admin", "HR", "Manager", "Employee"; leave types "Vacation", "Sick", "Emergency", "Unpaid"; leave statuses "Pending", "Approved", "Rejected", "Cancelled"; day parts "Full day", "Morning", "Afternoon"; employee statuses "Active", "Inactive"; attendance states "Not timed in", "Working", "Finished for today".
 
-### Behaviour
+### Pages
 
-**Forms.** Create and edit share `TaskForm`.
+**Time card** (dashboard and attendance): region `aria-label="Time in and out"` with the state label, today's worked time as "7 h 30 min", and since when. One button: "Time in" unless `state` is `working`, then "Time out". If `staleCount > 0`: "You have an entry without a time out. Ask HR to correct it." On a 409, reload and show the message. The card may tick a clock, computed from `serverTime` plus elapsed time.
 
-- On submit, build all five fields, convert an empty due date to `null`, and run `CreateTaskSchema.safeParse`. On failure, show the first message for each field below it, linked with `aria-describedby`, set `aria-invalid="true"`, and send nothing.
-- Put `noValidate` on the form and do not set `maxLength`, so the shared schemas produce every validation message.
-- While a request is pending, disable the submit button to prevent double submission.
-- If the request fails, keep the entered values and show the message in a destructive `Alert` inside the form. The one exception is `TASK_NOT_FOUND` on edit, covered below.
+**Dashboard.** Regions labelled "Leave balances", "Out today" (empty: "Nobody is out today."), "Upcoming holidays", "Announcements", and where not null "Pending approvals" (count, link "Review requests" to `/leave?tab=approvals`) and "Headcount".
 
-**Create.** Starts with status `pending` and priority `medium`. On success the form resets and the list reloads. The new task may be hidden by an active filter; that is expected.
+**Calendar.**
 
-**Edit.** Opens `EditTaskDialog` with the task's current values filled in and focus on Title. Save sends only the changed fields, compared after trimming with the task as it was when the dialog opened. If nothing changed, the dialog closes without a request. Success reloads the list and closes the dialog. Cancel discards the changes.
-
-**Delete.** Opens `DeleteTaskDialog`. Cancelling sends nothing. Confirming clears the page alert and sends the request. Success reloads the list and closes the dialog. On failure the dialog stays open and shows the message in a destructive `Alert` inside it; the user can press Delete again, which clears that message, or Cancel.
-
-**Task already gone.** If an update or delete returns `TASK_NOT_FOUND`, close the dialog, show the message in the page alert, and reload.
-
-### Dialogs
-
-| | `EditTaskDialog` | `DeleteTaskDialog` |
-|---|---|---|
-| Component | `Dialog` (`role="dialog"`) | `AlertDialog` (`role="alertdialog"`) |
-| Title, the accessible name | "Edit task" | "Delete task?" |
-| Description, linked by Radix | `Change the details of "<title>".` | `"<title>" will be permanently deleted. This cannot be undone.` |
-| Buttons | "Save", "Cancel", and the corner "Close" | "Delete" (destructive), "Cancel" |
-| Initial focus | Title field, using the existing `autoFocus` | "Cancel", the Radix default |
-| Escape | closes, like Cancel | closes, like Cancel |
-| Overlay click | closes, like Cancel | does nothing, the Radix default |
-
-**One at a time.** Both dialogs are modal: the page behind cannot be clicked or focused, and Radix marks it `aria-hidden`. So only one dialog is open at any time.
-
-**Locked while pending.** While a save or delete is pending, the dialog cannot be closed. Escape, the overlay and "Close" are ignored, and all of the dialog's buttons are disabled. A failure is therefore always shown to the user. Pending lasts until `updateTask` or `deleteTask` settles, which on success includes the list reload.
-
-- Control `open` from state, and ignore `onOpenChange(false)` while pending. This one check covers Escape, the overlay and "Close".
-- `AlertDialogAction` closes the dialog on click by default. Call `event.preventDefault()` in its `onClick`, or the dialog closes before the result is known.
-- Guard against double submission with a ref, as `TaskForm` already does.
-- Disabling the pressed button makes browsers drop its focus. If that happens, move focus to the dialog content while pending, and back to the button if the request fails. Never take focus from a form field.
-
-**State.** `TasksPage` renders both dialogs, outside the list, and holds the task being edited or deleted as a copy, not only its id. A list reload, for example from a create that was still pending, then cannot close the dialog or change its contents. Form values, errors and pending state start fresh on each open.
-
-- `TaskForm` resets to its initial values only after a successful create, not after an edit, where old values would flash up before closing.
-- Dialogs animate on opening only. Leave out shadcn's `data-[state=closed]` animation classes, so that content unmounts at once and cannot keep old state when reopened quickly.
-
-**Focus after closing.** The dialogs are opened from state, without a Radix `Trigger`, so Radix does not return focus. Handle `onCloseAutoFocus` in both: call `event.preventDefault()`, then focus as follows.
-
-| How it closed | Focus goes to |
+| Element | Requirement |
 |---|---|
-| Cancelled, or edit saved or unchanged | the button that opened the dialog, or the "Tasks" heading if that button is no longer in the document (filtered out, or the reload failed) |
-| Delete succeeded | the "Tasks" heading |
-| `TASK_NOT_FOUND` | the page alert |
+| Month controls | buttons "Previous month", "Next month", "Today"; `h2` such as "January 2027" in an `aria-live="polite"` element |
+| Scope | `NativeSelect` labelled "View": "My calendar", "My team", "Whole company", only those in `calendarScopesFor(role)`; starts at `defaultCalendarScope(role)` |
+| Layout switch | buttons "Month" and "List" with `aria-pressed`. Starts as List below 768 px, if `window.matchMedia` exists; otherwise Month. Only the chosen one is rendered |
+| Month | `<table>` with a caption, column headers Monday to Sunday, and whole weeks (request that full range, at most 42 days). Today's cell has `aria-current="date"` and a visible "Today" |
+| Item | button on each day it covers; `leave` and `absence` skip weekends and holidays. At most 3 per cell, then "+2 more", which switches to List |
+| List | `<ul aria-label="Events">`, one entry per item with its dates. Empty: "Nothing scheduled this month." |
+| Details | click opens a dialog with everything the item contains, and nothing guessed for `absence` |
+| Legend | region "Legend" with one sample per row below, plus "Pending" |
 
-Take the opening button from the click event's `currentTarget`, not `document.activeElement`, because Safari does not focus clicked buttons. For `TASK_NOT_FOUND`, never focus the opening button: it is still there when the dialog closes, but the reload then removes it.
+| Item | Text of the button | Colour | Other cue |
+|---|---|---|---|
+| holiday | `Holiday: <name>` | red | `Flag` icon |
+| announcement | `Announcement: <title>` | blue | `Megaphone` icon |
+| leave | `<employee>: <type label>`, plus ` (pending)` | green | `CalendarCheck`; pending has a dashed border and `Clock` |
+| absence | `<employee>: On leave` | grey | `UserMinus` icon |
 
-**Alerts and `aria-hidden`.** Screen readers may not announce an alert added while the page is `aria-hidden`. Failures of the open dialog appear inside that dialog, and the "gone" message is announced by moving focus to the page alert. If a create fails while a dialog is open, its alert stays in the create form with the entered values until the next submit.
+Half days add ` (morning)` or ` (afternoon)`, before ` (pending)`.
 
-**Size.** At least 1rem from each screen edge, `max-w-lg`, and at most the viewport height, scrolling inside the dialog (`max-h-[calc(100vh-2rem)] overflow-y-auto`).
+**Leave.** `role="tab"`s "My requests" and, with `leave.decideTeam`, "Approvals"; arrow keys move between tabs; `?tab=approvals` selects the second.
 
-Render all task text as React children. Never use `dangerouslySetInnerHTML`.
+- Balances for the selected year ("Year" select), then the button "Request leave": dialog "Request leave" with "Type", "Start date", "End date", "Day part", "Reason" and "Submit request". It shows an estimate, "3 working days", from `countLeaveDays` and the year's holidays; the server's count is final.
+- Request rows show type, dates, days, status, reason, decision note, and "Cancel request" when `canCancel`, confirmed by "Cancel this request?" with buttons "Cancel request" and "Keep request". Empty: "You have no leave requests for this year."
+- Approvals: rows with "Approve" and "Reject", each opening a dialog ("Approve request", "Reject request") with "Note" and a button of the same name, "Approve" or "Reject". Empty: "No requests waiting for you."
+- With `leave.adjustBalances`, the "Employee details" dialog has a form "Adjust balance": "Type", "Year", "Days", "Reason", "Save".
+
+**Attendance.** Below the time card, history with "From" and "To" (default: current month to today) and, with more than one scope, a "View" select ("My records", "My team", "Everyone"). Columns Date, Employee (not for own), Time in, Time out, Worked, Notes. Times are `HH:mm` in the company zone, with "(+1 day)" when out is on a later date. Stale entries show "Missing time out", corrected ones "Corrected by <name>: <reason>". With `attendance.correct`: "Add entry", and "Correct" per row except your own, with "Employee" (add only), "Date in", "Time in", "Date out", "Time out", "Reason", converted by `zonedDateTimeToIso`. Send only changed times. Empty: "No attendance records in this period."
+
+**Employees.** "Search" (300 ms debounce), "Department" and, for `employees.manage`, "Status". Selecting a name opens dialog "Employee details". For `employees.manage`: "Add employee", and per row, only when `canManageRole`: "Edit", "Reset password", "Deactivate" or "Reactivate". Hide "Reset password" and "Deactivate" for yourself, and disable your own "Role" field. Form labels: "Name", "Email", "Role" (`assignableRoles`), "Position", "Department", "Manager" (active, `canHaveReports`, not themselves), "Hire date", "Phone", "Temporary password" (create and reset). Edit sends only changed fields. Details show balances and "Adjust balance" to those with the permission, except for yourself. Empty: "No employees match."
+
+**Departments, holidays, announcements.** "Add department", "Add holiday", "Add announcement"; row buttons "Edit" and "Delete"; the delete confirmation is titled "Delete department?", "Delete holiday?" or "Delete announcement?" with "Delete" and "Cancel". Announcement fields: "Title", "Message", "Audience" ("Everyone", "Departments", "Roles") with checkbox groups, "Start date", "End date" (optional). With only `announcements.manageDepartment` the audience is fixed to the own department and shown as text; without a department, "Add announcement" is hidden. Empty: "No departments yet.", "No holidays for this year.", "No announcements."
+
+**Profile.** Own record, form "Phone" with "Save", and the change-password form: "Current password", "New password", "Confirm new password" (checked in the client only), button "Change password". Use the right `autocomplete` values.
 
 ---
 
 ## 7. QA & Acceptance Criteria
 
-- [ ] `npx tsc --noEmit` passes with 0 errors in both `client/` and `server/`
-- [ ] Invalid `POST` payloads return `400` with `VALIDATION_ERROR`
-- [ ] Creating, updating, deleting and listing tasks persists and updates the UI without a full page reload
-- [ ] Every command in 7.5 passes in both packages, and the smoke test in 7.6 passes
-- [ ] No `any`, `@ts-ignore` or `@ts-nocheck` in `client/src`, `server/src` or `shared`
-- [ ] No schema, enum or limit from `shared/` is duplicated elsewhere
+- [ ] Every command in 7.4 passes in both packages, and the smoke test in 7.5 passes
+- [ ] No request returns data the viewer's role may not see, checked on raw JSON (7.1)
+- [ ] Every permission in the matrix is enforced by the server for all four roles
+- [ ] Invalid payloads return 400 `VALIDATION_ERROR`; every error body matches `ApiErrorSchema`
+- [ ] Changes persist across a server restart and update the UI without a page reload
+- [ ] No `any`, `@ts-ignore` or `@ts-nocheck`; nothing from `shared/` is duplicated
 - [ ] Deviations from the pinned versions are reported to the Tech Lead
 
-Test files go in `server/tests/` and `client/tests/`. Shared schema tests go in `server/tests/`, since `shared/` has no runner.
+Split tests into independent files; Vitest runs them in parallel. API tests use Supertest with `createApp`, a new `MemoryDataStore` per test, a fixed `now`, `companyTimeZone: 'Asia/Manila'` and `scryptCost: 1024`. Insert employees and sessions through a helper rather than logging in each time. Never depend on the real date or on other files' data.
 
-### 7.1 Schemas: `server/tests/schemas.test.ts`
+### 7.1 Authorization and redaction (highest priority)
 
-- Create: defaults applied; title trimmed; title missing, blank or 121 characters rejected, 120 accepted, and 120 plus surrounding spaces accepted; description 2000 accepted and 2001 rejected.
-- `dueDate`: `2024-02-29` and `null` accepted; `2025-02-29`, `2025-13-01`, `2025-1-1`, `""` and a full timestamp rejected.
-- Update: `{}` rejected; one field accepted without adding defaults; `null` accepted only for `dueDate`.
-- Unknown keys rejected for create, update and query.
-- `toErrorDetails`: field issues, whole-object issues for each location, and several issues in order.
-- `formatValidationMessage`: equals the `toErrorDetails` entries written as `field: message` and joined by `; `.
-- `ApiErrorSchema`: rejects a body without `details` and a body with an extra key.
+`server/tests/authorization.test.ts`, table-driven:
 
-### 7.2 API: `server/tests/tasks.api.test.ts`
+- Every endpoint without a cookie returns 401. Every endpoint with a permission returns 403 to each role lacking it, before validating the body.
+- **Privilege escalation:** hr cannot edit, deactivate, reactivate or reset an admin, create one, or promote anyone (including themselves) to admin. Nobody changes their own role or deactivates themselves. A manager cannot use any employee, department, holiday, balance or correction endpoint. Two admins deactivating each other at the same time leave one active.
+- **Sessions:** deactivation and password reset end existing sessions at once. A demoted user loses rights on the next request. A changed password ends other sessions but not the current one. Expired and made-up tokens give 401.
+- No response of any endpoint contains `passwordHash`, `tokenHash` or the password sent.
 
-Use Supertest with `createApp` and a new `InMemoryTaskRepository` per test. Inject `now` and `generateId` where values matter. Check every error body with `ApiErrorSchema` and check that its `status` equals the HTTP status. `details` must be non-empty for `VALIDATION_ERROR` and `[]` for every other code.
+`server/tests/redaction.test.ts`, on the raw JSON text, using distinctive leave reasons:
 
-- Each endpoint's success case: status, `data` envelope, `Location` on POST, empty body on DELETE.
-- Order is newest first, with ties by id. Filters by status, by priority, both, and with no match.
-- Query errors: invalid, empty, repeated and unknown parameters.
-- PATCH leaves omitted fields alone, clears `dueDate` and `description`, updates `updatedAt`, and keeps `id` and `createdAt`. An empty PATCH returns 400.
-- Bad id returns 400 and unknown id returns 404 on GET, PATCH and DELETE. A second DELETE returns 404.
-- One test per error code: malformed JSON, top-level primitive, body over 100 kB, `text/plain` body (415), `/api/v1/tasks/%ZZ` (`BAD_REQUEST`), `/api/v1/unknown`, `/unknown`, `PUT /api/v1/tasks/:id`.
-- Requests without a body: POST and PATCH return 400 `VALIDATION_ERROR`, not 415, both with no body headers and with `Content-Length: 0`.
-- OPTIONS on `/api/v1/tasks` and `/api/v1/tasks/:id` returns 404 `ROUTE_NOT_FOUND`. HEAD on both returns the same status as GET, with no body.
-- Validation `details`: a POST with a blank title and a bad due date has entries for `title` and `dueDate`; an unknown body key gives field `body`; an unknown query parameter gives `query`; a bad id gives `id`.
-- Request logging: with a `logRequest` spy, `GET /api/v1/tasks?status=done` and an unknown route each log one line with method, path, status and duration, and no query string. Wait for the line if needed, since `finish` can fire just after the client gets its response. Without `logRequest`, `console.log` is not called.
-- 500: a repository whose `findAll` rejects with a distinctive message. The message must not appear in the response. Silence `console.error` with a spy.
+- An employee sees a department colleague's approved leave as `absence` with exactly the keys of `CalendarAbsenceSchema`, and the reason, the type and the request id appear nowhere. A colleague's pending, rejected or cancelled leave does not appear at all. Leave in another department does not appear.
+- A manager sees direct reports' pending and approved leave in full, also in another department, but a non-report in the own department as `absence`.
+- hr and admin see everything. `scope=company` gives 403 to manager and employee, as do `team` and `company` on leave and attendance lists for an employee.
+- A colleague's request gives 404 on GET, decide (as manager) and cancel. `/employees` gives other people's phone, role, hire date only with `access: "full"`.
+- Announcements for another department or role are missing from the list, calendar and dashboard, and give 404 on PUT. `outToday` has only its three keys for all roles.
 
-### 7.3 File repository: `server/tests/jsonFileTaskRepository.test.ts`
+### 7.2 Other server tests
 
-Use a temporary directory per test (`fs.mkdtemp` in `os.tmpdir()`), removed afterwards.
+| File | Covers |
+|---|---|
+| `schemas.test.ts` | shared schemas and date helpers: leap days, time zones around midnight, `zonedDateTimeToIso` across a daylight saving change, half days, `leaveConflicts`, the role matrix |
+| `auth.test.ts` | login, cookie attributes, logout, throttle and `Retry-After`, same answer for unknown, wrong and inactive, forced password change |
+| `employees.test.ts` | CRUD, search, every account rule, cycle of length 1, 2 and 3 |
+| `organization.test.ts` | departments and holidays CRUD and conflicts |
+| `leave.test.ts` | day counts, each filing error, reserve and return of days, recount on approval, year limits, no self-approval, second decision 409, 10 parallel requests cannot overdraw |
+| `calendar.test.ts` | range edges, order, default scopes, dated and undated announcements |
+| `announcements.test.ts` | audiences, manager limited to own department and own posts |
+| `attendance.test.ts` | server time only, second time-in 409, parallel time-ins create one entry, past midnight, stale entry, several entries, corrections and overlap |
+| `dashboard.test.ts`, `audit.test.ts` | per role; no secrets or reasons in the audit log; paging |
+| `http.test.ts` | one test per general error code; 415 without a content type; OPTIONS 404; HEAD; unknown route 404 signed out; logging without the query; 500 hides the message (silence `console.error`) |
+| `jsonFileDataStore.test.ts` | temporary directory; reopen keeps data; 50 parallel changes; a throwing change alters nothing; invalid file rejected and left untouched |
+| `seed.test.ts` | seeded data passes the database schema; refuses to overwrite and to run in production |
 
-- A missing file and parent directory open as empty.
-- Create, update and delete are still there after opening the file again.
-- 50 concurrent creates are all saved, and the file is valid JSON.
-- Concurrent updates to different fields of one task are both kept.
-- Invalid JSON, and valid JSON of the wrong shape, make `open` reject and leave the file bytes unchanged.
-- Changing a returned task does not change stored state.
+### 7.3 Client
 
-### 7.4 Client
+Stub `fetch` with `vi.stubGlobal('fetch', vi.fn())`, returning plain objects such as `{ ok: true, status: 200, json: async () => body }`. Render with `MemoryRouter`.
 
-Stub `fetch` with `vi.stubGlobal('fetch', vi.fn())`, returning plain objects such as `{ ok: true, status: 200, json: async () => body }`. `window.confirm` is no longer used.
+One file per page plus `http.test.ts` (every row of the failure table, the empty 200, `{}` bodies) and `auth.test.tsx` (redirects, ended session, forced password change, API down is not "signed out"). In addition:
 
-`client/tests/http.test.ts`: every row of the failure table in section 6 including `details`, an error body without `details` treated as an unexpected response, and unset filters omitted from the URL.
-
-Also there, for the API being down: with a 200 whose `json()` rejects, `listTasks` and `deleteTask` both throw `ApiRequestError` with status 200 and code `null`. `deleteTask` succeeds on 204 without calling `json()`.
-
-`client/tests/TasksPage.test.tsx`:
-
-- Loading, then list; both empty messages; load error, then Retry succeeds.
-- Changing a filter requests the right URL. A slow response for an old filter does not replace newer results.
-- Create sends the right body, resets the form and reloads. A blank title shows "Title is required" and sends no POST. A server error keeps the entered values and shows an alert.
-- Edit fills in current values, sends only changed fields, sends `null` for a cleared due date, sends nothing when unchanged, and closes on Cancel. A 404 closes the dialog, shows the page alert and reloads.
-- Delete sends the request when confirmed and nothing when cancelled. A 404 closes the dialog, shows the page alert and reloads.
-
-Added for the dialogs:
-
-- **Accessibility:** the edit dialog has role `dialog`, name "Edit task" and its description. The delete dialog has role `alertdialog`, name "Delete task?" and a description containing the task title. Opening either logs no `console.error` or `console.warn`.
-- **Closing edit:** Escape, "Close" and an overlay click each discard changes and send nothing. Reopening shows the task's current values and no old errors.
-- **Closing delete:** Escape sends nothing. An overlay click leaves the dialog open.
-- **Pending:** during a save and during a delete, all of the dialog's buttons are disabled, and Escape and an overlay click do not close it. A second press sends no second request.
-- **Failure:** a 500 on save keeps the dialog open with the entered values and an alert inside it. A 500 on delete keeps the dialog open with an alert inside it, shows no page alert, and pressing Delete again sends the request again.
-- **Focus:** one test per row of the focus table, including an edited task that no longer matches the filter. Wait for it with `waitFor`, since Radix moves focus in a timer.
-- **Loading:** the `status` element contains "Loading tasks..." and disappears once the list has loaded.
-
-#### Contracts changed by the shadcn/ui redesign
-
-Everything not in this table is unchanged, and so are its tests.
-
-| Before | Now | Affected tests in `TasksPage.test.tsx` |
-|---|---|---|
-| `window.confirm('Delete "<title>"?')` | `alertdialog` "Delete task?" with "Delete" and "Cancel" | all five in `describe('delete')` |
-| Item's Delete button disabled while pending | the dialog's "Delete" and "Cancel" are disabled; the item is behind the modal | "disables the Delete button of that task while its delete is pending" |
-| Page alert clears when the native confirmation is accepted | clears when "Delete" is pressed in the dialog | "clears the page alert when the next delete starts" |
-| Every delete failure shows in the page alert | only `TASK_NOT_FOUND` does; others show inside the dialog | none yet, new test above |
-| Edit form replaces the item in the list | edit form in a `dialog`; the item stays in the list | none: the form's name, labels and buttons are the same |
-| Choosing Edit on another task discards the open form | not possible while the dialog is open | "keeps only one edit form open": replace with a test that the page behind is `aria-hidden` and one edit form exists |
-| Cancel stays enabled while a save is pending | disabled while pending | none yet, new test above |
-| No heading for the list | `h2` "Tasks" | none |
+- Navigation and page access for each of the four roles. A forbidden page sends no data request.
+- Calendar: scope options per role, item texts, pending and half-day marks, `absence` details show no type, requested range covers whole weeks, an outdated response is ignored.
+- Leave: field errors send nothing; approve and reject; reject needs a note; buttons follow `canDecide` and `canCancel`.
+- Time card: each state, stale notice, 409 reloads.
+- Dialogs: name and description, Escape cancels, locked while pending, failure stays inside, focus returns. Opening one logs no `console.error` or `console.warn`.
 
 #### Testing with Radix in jsdom
 
-- While a dialog is open, `getByRole` does not find anything on the page behind, because it is `aria-hidden`. Query inside the dialog, close it first, or pass `{ hidden: true }`.
-- For the same reason, `queryByRole('alert')` returning `null` proves nothing about the page alert while a dialog is open. Use `{ hidden: true }` when checking that the page alert is absent or has cleared.
-- Radix sets `pointer-events: none` on `body` while a dialog is open, so `user.click` on the page behind throws. Simulate an overlay click with `fireEvent.pointerDown(document.body)`, after waiting one timer tick because Radix attaches the listener late.
-- The item button is "Delete <title>" and the dialog button is "Delete". Use exact names, within the dialog.
-- jsdom applies no Tailwind styles. Contrast, layout, focus rings and motion need the manual check.
+- While a dialog is open, the page behind is `aria-hidden`: query inside the dialog, or pass `{ hidden: true }`. `queryByRole('alert')` returning `null` proves nothing about the page then.
+- Radix sets `pointer-events: none` on `body`, so `user.click` on the page behind throws. Simulate an overlay click with `fireEvent.pointerDown(document.body)`, after one timer tick.
+- Radix moves focus in a timer; use `waitFor`. Use exact button names, within the dialog.
+- jsdom applies no Tailwind styles and has no `matchMedia`.
 
-#### Manual check in a browser
+**Manual check in a browser**, against the production build: 360 px and desktop widths without page scrolling, keyboard only, reduced motion, contrast, and the calendar as each of the four demo users.
 
-Run it against the production build (`npm run build`, then `npm start`), which also shows that Tailwind generated its classes:
+### 7.4 Verification commands
 
-1. At 360 px and at desktop width: no horizontal scrolling, a 120-character unbroken title wraps, and the edit dialog scrolls when the window is short.
-2. Keyboard only: create, edit and delete a task. Focus is always visible, stays inside an open dialog, and lands where the focus table says.
-3. With reduced motion turned on in the system: no dialog animation and no skeleton pulse.
-4. Contrast of text, badges, input borders and alerts meets the limits in section 6.
-
-### 7.5 Verification commands
-
-Run in both `server/` and `client/`. All must exit with code 0.
+Run in both `server/` and `client/`. All must exit with code 0. Both type-check `shared/src` as part of their program, so `shared/` needs no commands of its own.
 
 ```
 npm ci
@@ -631,35 +858,37 @@ npm test
 npm run build
 ```
 
-`npm ls` must show only Vite 4.x and a single Zod version. `npm test` must report tests as run, since `--passWithNoTests` also succeeds with none.
+`npm ls` must show only Vite 4.x and a single Zod version. `npm test` must report tests as run.
 
-### 7.6 Smoke test of the built application
+### 7.5 Smoke test of the built application
 
-1. In `server/`, set `DATA_FILE` to a temporary path and run `npm start`. This proves that `dist/shared` and `zod` resolve at runtime.
-2. POST a task, stop the server, start it again with the same `DATA_FILE`, and GET the task.
-3. In `client/`, run `npm start` and request `http://localhost:4173/api/v1/tasks`. The task must be returned through the proxy.
-4. Stop both, then run `npm run dev` in both packages. Request `http://localhost:5173/src/shared.ts`, then the `shared/index.ts` URL (starting with `/@fs/`) that it imports. Both must return 200, which proves `fs.allow` is right.
+1. In `server/`, run `npm run build`, set `DATA_FILE` to a temporary path, then `npm run seed` and `npm start`. This proves that `@app/shared` and `zod` resolve under plain Node.
+2. Sign in, time in, stop the server, start it again with the same `DATA_FILE`: the session and the entry are still there.
+3. In `client/`, run `npm start` and sign in through `http://localhost:4180`. Check that `http://localhost:4180/api/v1/auth/me` works with the cookie through the proxy.
+4. Stop both, then run `npm run dev` in both and load `http://localhost:5180/login` in a browser. The page must render, which proves that `fs.allow` and the alias are right. `/@fs/<absolute path>/server/data/hris.json` must give 403.
 5. Stop every process and delete the temporary file.
 
 ---
 
 ## 8. Packages and Versions
 
-Use these exact versions, without `^` or `~`. Commit the lockfiles.
+Use these exact versions, without `^` or `~`. Commit the lockfiles. Both packages have the scripts `dev`, `build`, `start`, `typecheck` and `test`.
 
 ### 8.1 `server/package.json`
 
 ```json
 {
-  "name": "task-tracker-server",
+  "name": "hris-server",
   "version": "1.0.0",
   "private": true,
   "engines": { "node": ">=14.18.0" },
   "scripts": {
-    "dev": "tsc-watch -p tsconfig.build.json --onSuccess \"node dist/server/src/index.js\"",
     "clean": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\"",
-    "build": "npm run clean && tsc -p tsconfig.build.json",
+    "link-shared": "node scripts/link-shared.cjs",
+    "dev": "npm run clean && npm run link-shared && tsc-watch -p tsconfig.build.json --onSuccess \"node dist/server/src/index.js\"",
+    "build": "npm run clean && tsc -p tsconfig.build.json && npm run link-shared",
     "start": "node dist/server/src/index.js",
+    "seed": "node dist/server/src/seed.js",
     "typecheck": "tsc --noEmit",
     "test": "vitest run --passWithNoTests"
   },
@@ -680,11 +909,13 @@ Use these exact versions, without `^` or `~`. Commit the lockfiles.
 }
 ```
 
+No `cookie-parser` or rate-limit package: parsing one cookie and counting failures are a few lines each.
+
 ### 8.2 `client/package.json`
 
 ```json
 {
-  "name": "task-tracker-client",
+  "name": "hris-client",
   "version": "1.0.0",
   "private": true,
   "engines": { "node": ">=14.18.0" },
@@ -705,6 +936,7 @@ Use these exact versions, without `^` or `~`. Commit the lockfiles.
     "lucide-react": "0.577.0",
     "react": "18.2.0",
     "react-dom": "18.2.0",
+    "react-router-dom": "6.30.3",
     "tailwind-merge": "2.6.2",
     "zod": "3.23.8"
   },
@@ -731,39 +963,35 @@ Use these exact versions, without `^` or `~`. Commit the lockfiles.
 
 ### 8.3 Checks when installing
 
-These versions have been verified against the npm registry: they exist and allow Node 14.21.3. Express is at 4.22.3 for security fixes in its transitive dependencies.
+All versions except `react-router-dom` were verified against the npm registry for an earlier project on this machine. **`react-router-dom@6.30.3` has not been verified.** First run `npm view react-router-dom@6.30.3 version engines`. If it does not exist, use the newest 6.x that allows Node 14, and report it. Version 7 needs Node 20.
 
-Before changing a pin, run `npm view <pkg>@<version> version engines`. Stay **in the same major** (same minor for Vitest), confirm that the version allows Node 14.21.3, and report the change. `zod`, `typescript`, `vite` and `vitest` must be identical in both packages.
+Before changing any other pin, run the same command. Stay **in the same major** (same minor for Vitest), confirm that the version allows Node 14.21.3, and report the change. `zod`, `typescript`, `vite` and `vitest` must be identical in both packages.
 
 **Vite must be a direct dev dependency of `server/` too.** Vitest 0.34 accepts Vite 3, 4 or 5, so without the pin npm would install Vite 5, which does not run on Node 14. After installing, `npm ls vite` must show only 4.x in both packages. If a nested 5.x appears, delete `node_modules` and the lockfile, run `npm install --save-dev --save-exact vite@4.5.14` first, then `npm install`.
 
-Investigate any `notsup` or `Unsupported engine` warning that names a package loaded by our code or tooling.
-
-**UI packages in `client/`:**
-
-- The pinned packages allow Node 14 or declare no engines. Their transitive dependencies have not been checked, so look for engine warnings after installing.
-- No engine field is not proof. Vitest loads these packages directly in Node 14, which cannot parse newer syntax such as `??=`. Confirm that `npm test` and `npm run build` both work. If one package fails, use the nearest older version in the same major and report it.
+- Investigate any `notsup` or `Unsupported engine` warning that names a package loaded by our code or tooling.
+- No engine field is not proof. Vitest loads packages directly in Node 14, which cannot parse newer syntax such as `??=`. Confirm that `npm test` and `npm run build` both work. If one package fails, use the nearest older version in the same major and report it.
 - Tailwind stays on 3.x. Version 4 does not support this Node version.
-- If tests become much slower because `lucide-react` loads every icon file, add `alias: { 'lucide-react': path.resolve(__dirname, 'node_modules/lucide-react/dist/cjs/lucide-react.js') }` under `test` in `vite.config.ts`, after checking that the file exists, and report it.
+- If tests become much slower because `lucide-react` loads every icon file, add an alias under `test` in `vite.config.ts` from `lucide-react` to `node_modules/lucide-react/dist/cjs/lucide-react.js`, after checking that the file exists, and report it.
 
 ---
 
 ## 9. Build Configuration and `shared/`
 
-Both packages import the TypeScript source directly. Each has one bridge file, `src/shared.ts`, containing only `export * from '../../shared';`. All other code and tests import from that bridge, never from `shared/` directly. There is no `@shared` alias, because `tsc` would not rewrite it in the emitted JavaScript. The client's `@/` alias (9.7) covers `client/src` only.
+Both packages compile the TypeScript source in `shared/src` directly and import it **only as `@app/shared`**, in code and tests. There is no npm package behind that name, no symlink and nothing to publish: each tool is told where it is. All paths are relative to the package, so a fresh git worktree works after `npm install` in `server/` or `client/`.
 
-`shared/*.ts` imports `zod`, but there is no `node_modules` above `shared/`. Each tool therefore needs to be told to use the consuming package's copy:
+`shared/src/*.ts` imports `zod`, but there is no `node_modules` above `shared/`. Each tool also needs to be told to use the consuming package's copy:
 
-| Context | Mechanism |
-|---|---|
-| Typecheck, both packages | `paths` maps `zod` to `./node_modules/zod`; `paths` applies to every file in the program, including `shared/` |
-| Server dev, build, start | `rootDir: ".."` emits `server/dist/shared/*.js`, from which Node finds `server/node_modules/zod` |
-| Server tests | `resolve.dedupe: ['zod']` resolves from the Vite root (`server/`) |
-| Client dev, build, tests | `resolve.dedupe: ['zod']` resolves from the Vite root (`client/`) |
+| Context | `@app/shared` | `zod` from `shared/src` |
+|---|---|---|
+| Typecheck, both packages | `paths` to `../shared/src/index.ts` | `paths` to `./node_modules/zod`; applies to every file in the program |
+| Server dev, build, start, seed (plain Node) | `dist/node_modules/@app/shared`, written by `link-shared.cjs` | `rootDir: ".."` emits `server/dist/shared/src/*.js`, from which Node finds `server/node_modules/zod` |
+| Server tests | `resolve.alias` | `resolve.dedupe` resolves from the Vite root (`server/`) |
+| Client dev, build, tests | `resolve.alias` | `resolve.dedupe` resolves from the Vite root (`client/`) |
 
-Each running program then contains exactly one copy of Zod. Do not use `ts-node`, `tsx` or similar for the server: they run `shared/*.ts` in place, where `zod` cannot be resolved.
+Each running program then contains exactly one copy of Zod. Do not use `ts-node`, `tsx` or similar for the server: they run `shared/src/*.ts` in place, where neither name resolves.
 
-If `dedupe` fails in practice, replace it with `resolve.alias: { zod: path.resolve(__dirname, 'node_modules/zod') }` and report it.
+If `dedupe` fails in practice, replace it with the alias `zod: path.resolve(__dirname, 'node_modules/zod')` and report it.
 
 ### 9.1 `server/tsconfig.json` (typecheck and editor)
 
@@ -784,14 +1012,17 @@ If `dedupe` fails in practice, replace it with `resolve.alias: { zod: path.resol
     "skipLibCheck": true,
     "forceConsistentCasingInFileNames": true,
     "types": ["node"],
-    "paths": { "zod": ["./node_modules/zod"] },
+    "paths": {
+      "@app/shared": ["../shared/src/index.ts"],
+      "zod": ["./node_modules/zod"]
+    },
     "noEmit": true
   },
   "include": ["src", "tests", "vitest.config.ts"]
 }
 ```
 
-Express identifies error middleware by its four parameters. Name unused ones with a leading underscore, which `noUnusedParameters` permits.
+Do not add `baseUrl`. Express identifies error middleware by its four parameters; name unused ones with a leading underscore.
 
 ### 9.2 `server/tsconfig.build.json` (emit)
 
@@ -808,26 +1039,47 @@ Express identifies error middleware by its four parameters. Name unused ones wit
 }
 ```
 
-Output layout, which keeps the relative import `../../shared` valid:
+### 9.3 `server/scripts/link-shared.cjs`
+
+`tsc` leaves `require("@app/shared")` unchanged in its output. This script writes a two-file package that Node finds by its normal lookup, because `dist/node_modules` lies above `dist/server/src`:
+
+```js
+const fs = require('fs');
+const path = require('path');
+
+const dir = path.resolve(__dirname, '../dist/node_modules/@app/shared');
+fs.mkdirSync(dir, { recursive: true });
+fs.writeFileSync(
+  path.join(dir, 'package.json'),
+  JSON.stringify({ name: '@app/shared', version: '0.0.0', main: 'index.js' }),
+);
+fs.writeFileSync(path.join(dir, 'index.js'), "module.exports = require('../../../shared/src');\n");
+```
 
 ```
-server/dist/server/src/index.js      entry point
-server/dist/server/src/shared.js     requires ../../shared
-server/dist/shared/index.js
+server/dist/server/src/index.js                   entry point, requires @app/shared
+server/dist/node_modules/@app/shared/index.js     requires ../../../shared/src
+server/dist/shared/src/index.js                   requires zod, found in server/node_modules
 ```
 
-### 9.3 `server/vitest.config.ts`
+`dist` can therefore not be moved away from `server/node_modules`.
+
+### 9.4 `server/vitest.config.ts`
 
 ```ts
+import path from 'path';
 import { defineConfig } from 'vitest/config';
 
 export default defineConfig({
-  resolve: { dedupe: ['zod'] },
+  resolve: {
+    alias: { '@app/shared': path.resolve(__dirname, '../shared/src/index.ts') },
+    dedupe: ['zod'],
+  },
   test: { environment: 'node', include: ['tests/**/*.test.ts'] },
 });
 ```
 
-### 9.4 `client/tsconfig.json`
+### 9.5 `client/tsconfig.json`
 
 ```json
 {
@@ -847,6 +1099,7 @@ export default defineConfig({
     "forceConsistentCasingInFileNames": true,
     "types": ["vite/client", "node"],
     "paths": {
+      "@app/shared": ["../shared/src/index.ts"],
       "zod": ["./node_modules/zod"],
       "@/*": ["./src/*"]
     },
@@ -856,28 +1109,41 @@ export default defineConfig({
 }
 ```
 
-### 9.5 `client/vite.config.ts`
+### 9.6 `client/vite.config.ts`
 
 ```ts
 import path from 'path';
 import react from '@vitejs/plugin-react';
 import { defineConfig } from 'vitest/config';
 
+function readPort(name: string, fallback: number): number {
+  const value = process.env[name];
+  if (value === undefined || value === '') return fallback;
+  const port = Number(value);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error(`${name} must be a port number from 1 to 65535`);
+  }
+  return port;
+}
+
 export default defineConfig({
   plugins: [react()],
   resolve: {
-    alias: { '@': path.resolve(__dirname, 'src') },
+    alias: {
+      '@app/shared': path.resolve(__dirname, '../shared/src/index.ts'),
+      '@': path.resolve(__dirname, 'src'),
+    },
     dedupe: ['zod', 'react', 'react-dom'],
   },
   optimizeDeps: { include: ['zod'] },
   server: {
-    port: 5173,
+    port: readPort('CLIENT_PORT', 5180),
     strictPort: true,
-    proxy: { '/api': 'http://127.0.0.1:4000' },
+    proxy: { '/api': process.env.API_PROXY_TARGET || 'http://127.0.0.1:4100' },
     // Only these two directories, so that server/data is never served.
     fs: { allow: [__dirname, path.resolve(__dirname, '../shared')] },
   },
-  preview: { port: 4173, strictPort: true },
+  preview: { port: readPort('CLIENT_PREVIEW_PORT', 4180), strictPort: true },
   test: {
     environment: 'jsdom',
     include: ['tests/**/*.test.{ts,tsx}'],
@@ -888,9 +1154,9 @@ export default defineConfig({
 });
 ```
 
-`vite preview` inherits `server.proxy`, so `npm start` in `client/` also reaches the API.
+`vite preview` inherits `server.proxy`, so `npm start` in `client/` also reaches the API. The alias `@` matches only `@` and `@/...`, so `@app/shared` and `@radix-ui/*` are not affected by it.
 
-### 9.6 `client/tests/setup.ts`
+### 9.7 `client/tests/setup.ts`
 
 ```ts
 import '@testing-library/jest-dom/vitest';
@@ -902,19 +1168,11 @@ afterEach(() => {
 });
 ```
 
-Vitest globals are off in both packages. Import `describe`, `it`, `expect` and `vi` from `vitest`.
+Vitest globals are off in both packages. Import `describe`, `it`, `expect` and `vi` from `vitest`. If a jsdom gap appears, frontend adds the smallest stub to this file and reports it.
 
-The dialogs should need no extra polyfills here. If a jsdom gap does appear, frontend adds the smallest stub to this file and reports it.
+### 9.8 Tailwind and shadcn/ui
 
-### 9.7 Tailwind and shadcn/ui
-
-The shadcn CLI needs Node 20 and cannot run here. Write the components by hand in `client/src/components/ui/`, following shadcn's **new-york** style in its **Tailwind v3, React 18** version, with `React.forwardRef`. Do not copy the current Tailwind v4 versions, which use `data-slot` attributes and `oklch` colors. `components.json` lets the CLI be used later on a newer Node.
-
-**The `@/` alias** maps to `client/src` in `tsconfig.json` (9.4) and `vite.config.ts` (9.5), and Vitest reads the latter.
-
-- Inside `client/src`, use `@/` for imports from another directory and `./` within the same one. `src/shared.ts` keeps `../../shared`, which is outside `src`.
-- Existing tests keep their `../src/...` imports, which resolve to the same modules.
-- The Vite alias `@` matches only `@` and `@/...`, so packages such as `@radix-ui/*` are not affected. The `zod` setup does not change.
+The shadcn CLI needs Node 20 and cannot run here. Write the components by hand in `client/src/components/ui/`, following shadcn's **new-york** style in its **Tailwind v3, React 18** version, with `React.forwardRef`. Do not copy the current Tailwind v4 versions, which use `data-slot` attributes and `oklch` colors. Inside `client/src`, use `@/` for imports from another directory and `./` within the same one.
 
 `client/components.json`
 
@@ -953,6 +1211,9 @@ module.exports = {
 `client/tailwind.config.cjs`
 
 ```js
+const token = (name) => `hsl(var(--${name}))`;
+const pair = (name) => ({ DEFAULT: token(name), foreground: token(`${name}-foreground`) });
+
 /** @type {import('tailwindcss').Config} */
 module.exports = {
   darkMode: 'class',
@@ -960,39 +1221,18 @@ module.exports = {
   theme: {
     extend: {
       colors: {
-        border: 'hsl(var(--border))',
-        input: 'hsl(var(--input))',
-        ring: 'hsl(var(--ring))',
-        background: 'hsl(var(--background))',
-        foreground: 'hsl(var(--foreground))',
-        primary: {
-          DEFAULT: 'hsl(var(--primary))',
-          foreground: 'hsl(var(--primary-foreground))',
-        },
-        secondary: {
-          DEFAULT: 'hsl(var(--secondary))',
-          foreground: 'hsl(var(--secondary-foreground))',
-        },
-        destructive: {
-          DEFAULT: 'hsl(var(--destructive))',
-          foreground: 'hsl(var(--destructive-foreground))',
-        },
-        muted: {
-          DEFAULT: 'hsl(var(--muted))',
-          foreground: 'hsl(var(--muted-foreground))',
-        },
-        accent: {
-          DEFAULT: 'hsl(var(--accent))',
-          foreground: 'hsl(var(--accent-foreground))',
-        },
-        popover: {
-          DEFAULT: 'hsl(var(--popover))',
-          foreground: 'hsl(var(--popover-foreground))',
-        },
-        card: {
-          DEFAULT: 'hsl(var(--card))',
-          foreground: 'hsl(var(--card-foreground))',
-        },
+        border: token('border'),
+        input: token('input'),
+        ring: token('ring'),
+        background: token('background'),
+        foreground: token('foreground'),
+        primary: pair('primary'),
+        secondary: pair('secondary'),
+        destructive: pair('destructive'),
+        muted: pair('muted'),
+        accent: pair('accent'),
+        popover: pair('popover'),
+        card: pair('card'),
       },
       borderRadius: {
         lg: 'var(--radius)',
@@ -1005,9 +1245,9 @@ module.exports = {
 };
 ```
 
-Tailwind finds classes by scanning source text, so write class names in full. Never build them from parts, as in `badge-${status}`.
+Tailwind finds classes by scanning source text, so write class names in full. Never build them from parts, as in `badge-${status}`. For the calendar colours use Tailwind's own palette with dark text on a light background, for example `bg-green-100 text-green-900 border-green-700`.
 
-`client/src/styles.css` replaces the previous hand-written CSS completely:
+`client/src/styles.css`
 
 ```css
 @tailwind base;
@@ -1038,28 +1278,6 @@ Tailwind finds classes by scanning source text, so write class names in full. Ne
     --radius: 0.5rem;
   }
 
-  .dark {
-    --background: 0 0% 3.9%;
-    --foreground: 0 0% 98%;
-    --card: 0 0% 3.9%;
-    --card-foreground: 0 0% 98%;
-    --popover: 0 0% 3.9%;
-    --popover-foreground: 0 0% 98%;
-    --primary: 0 0% 98%;
-    --primary-foreground: 0 0% 9%;
-    --secondary: 0 0% 14.9%;
-    --secondary-foreground: 0 0% 98%;
-    --muted: 0 0% 14.9%;
-    --muted-foreground: 0 0% 63.9%;
-    --accent: 0 0% 14.9%;
-    --accent-foreground: 0 0% 98%;
-    --destructive: 0 62.8% 30.6%;
-    --destructive-foreground: 0 0% 98%;
-    --border: 0 0% 14.9%;
-    --input: 0 0% 14.9%;
-    --ring: 0 0% 83.1%;
-  }
-
   * {
     @apply border-border;
   }
@@ -1080,7 +1298,7 @@ Tailwind finds classes by scanning source text, so write class names in full. Ne
 }
 ```
 
-Three light tokens are darker than stock because the stock values miss WCAG AA: `--destructive` as text or as a button background, `--muted-foreground` on a muted background, and `--input` as a field border. The `.dark` values are stock and have not been checked for contrast; check them before adding a dark theme.
+Three tokens are darker than stock because the stock values miss WCAG AA.
 
 `client/src/lib/utils.ts`
 
@@ -1093,22 +1311,22 @@ export function cn(...inputs: ClassValue[]) {
 }
 ```
 
-**Components.** Follow shadcn except where this table says otherwise. Export only what is used or is part of the standard component.
+**Components.** Follow shadcn except where this table says otherwise.
 
 | File | Notes |
 |---|---|
 | `button.tsx` | variants `default`, `destructive`, `outline`, `secondary`, `ghost`, `link`; sizes `default`, `sm`, `lg`, `icon`; `asChild` through `Slot`. Defaults to `type="button"`, so submit buttons say `type="submit"` |
-| `card.tsx` | `CardTitle` is a `div`; put the real `h2` or `h3` inside it |
+| `card.tsx` | `CardTitle` is a `div`; put the real heading inside it |
 | `input.tsx`, `textarea.tsx` | `text-base md:text-sm`, which avoids zoom on focus in iOS; destructive border on `aria-invalid="true"` |
-| `native-select.tsx` | a real `<select>` with `appearance-none` and an `aria-hidden` `ChevronDown` that ignores pointer events; otherwise styled like `Input`; forwards its ref and all props to the `<select>` |
+| `native-select.tsx` | a real `<select>` with `appearance-none` and an `aria-hidden` `ChevronDown` that ignores pointer events; forwards its ref and all props to the `<select>` |
 | `label.tsx` | Radix Label, linked with `htmlFor` |
 | `badge.tsx` | variants `default`, `secondary`, `destructive`, `outline` |
-| `alert.tsx` | variants `default`, `destructive`; `Alert`, `AlertTitle`, `AlertDescription`; destructive uses `text-destructive` on the page background |
+| `alert.tsx` | variants `default`, `destructive`; the element has `role="alert"`, so use it only for errors and never nest it |
 | `skeleton.tsx` | `animate-pulse` on a muted background |
-| `dialog.tsx` | corner button with `X` icon and `sr-only` "Close", placed after the children so that it is not focused first; `DialogContent` takes a `closeDisabled` prop for it; no closing animation |
+| `dialog.tsx` | corner button with `X` icon and `sr-only` "Close", after the children so that it is not focused first; `DialogContent` takes `closeDisabled`; `max-w-lg max-h-[calc(100vh-2rem)] overflow-y-auto`; no closing animation |
 | `alert-dialog.tsx` | no closing animation |
 
-Use Radix only for Dialog, AlertDialog, Label and Slot. Status, priority and the filters stay native selects, and the due date stays a native date input.
+Use Radix only for Dialog, AlertDialog, Label and Slot. Selects, checkboxes, dates and times stay native.
 
 ---
 
@@ -1116,19 +1334,53 @@ Use Radix only for Dialog, AlertDialog, Label and Slot. Status, priority and the
 
 | Process | Command | Address |
 |---|---|---|
-| API, development | `npm run dev` in `server/` | http://127.0.0.1:4000 |
-| UI, development | `npm run dev` in `client/` | http://localhost:5173 |
-| API, built | `npm run build`, then `npm start` in `server/` | http://127.0.0.1:4000 |
-| UI, built | `npm run build`, then `npm start` in `client/` | http://localhost:4173 |
+| API, development | `npm run dev` in `server/` | http://127.0.0.1:4100 |
+| UI, development | `npm run dev` in `client/` | http://localhost:5180 |
+| API, built | `npm run build`, then `npm start` in `server/` | http://127.0.0.1:4100 |
+| UI, built | `npm run build`, then `npm start` in `client/` | http://localhost:4180 |
 
-The browser only calls relative `/api/v1/...` URLs, so CORS is not needed.
+The browser only calls relative `/api/v1/...` URLs through the Vite proxy, so CORS is not needed. Ports 4000 and 5173 are taken by other software on this machine.
 
-Server environment variables, validated with Zod in `config.ts`. Invalid values log an error and exit with code 1.
+Server environment variables, read from the process environment (no `.env` loader) and validated with Zod in `config.ts`. Invalid values log an error and exit with code 1.
 
 | Variable | Default | Rule |
 |---|---|---|
-| `PORT` | `4000` | integer 1 to 65535 |
-| `HOST` | `127.0.0.1` | non-empty; loopback by default because there is no authentication |
-| `DATA_FILE` | `data/tasks.json` | non-empty; resolved against `process.cwd()`, which npm scripts set to `server/` |
+| `PORT` | `4100` | integer 1 to 65535 |
+| `HOST` | `127.0.0.1` | non-empty |
+| `DATA_FILE` | `data/hris.json` | non-empty; resolved against `process.cwd()`, which npm scripts set to `server/` |
+| `COMPANY_TIMEZONE` | the server's own zone | IANA name accepted by `isValidTimeZone` |
+| `SESSION_TTL_HOURS` | `12` | integer 1 to 168 |
+| `COOKIE_SECURE` | `false` | `true` or `false`; must be `true` behind HTTPS. Log a warning when `NODE_ENV=production` and it is `false` |
+| `BOOTSTRAP_ADMIN_NAME`, `BOOTSTRAP_ADMIN_EMAIL`, `BOOTSTRAP_ADMIN_PASSWORD` | unset | all three or none; same rules as creating an employee |
 
-`index.ts` logs the listening address, and exits with code 1 on a listen error such as a port in use. On `SIGINT` or `SIGTERM` it closes the HTTP server and exits.
+Client variables, read by `vite.config.ts`: `CLIENT_PORT` (5180), `CLIENT_PREVIEW_PORT` (4180), `API_PROXY_TARGET` (`http://127.0.0.1:4100`). In PowerShell: `$env:PORT = '4200'; npm start`.
+
+`index.ts` logs the listening address, and exits with code 1 on a listen error. On `SIGINT` or `SIGTERM` it closes the HTTP server and exits.
+
+### First admin
+
+On start, if there is **no active admin** and the bootstrap variables are set, create one with position "Administrator", no department or manager, hired today and `mustChangePassword: true`. Log the email, never the password. If the email is already used, exit with code 1. If an active admin exists, ignore the variables. With neither an admin nor the variables, log a warning that names them and start anyway. This creation writes no audit entry.
+
+### Demo data
+
+`npm run build`, then `npm run seed` in `server/`, with the server stopped. It never runs by itself. It refuses with exit code 1 when `NODE_ENV=production`, always, and when the data file already has employees, unless called as `npm run seed -- --force`, which replaces everything. It prints the logins.
+
+All demo passwords are `DemoPass123!`, with `mustChangePassword: false`.
+
+| Email | Name | Role | Department | Manager |
+|---|---|---|---|---|
+| `admin@example.com` | Ada Santos | admin | People Operations | - |
+| `hr@example.com` | Hana Reyes | hr | People Operations | Ada Santos |
+| `manager@example.com` | Marco Cruz | manager | Engineering | Ada Santos |
+| `employee@example.com` | Elena Garcia | employee | Engineering | Marco Cruz |
+| `ben@example.com` | Ben Tan | employee | Engineering | Marco Cruz |
+| `priya@example.com` | Priya Shah | employee | Sales | Marco Cruz |
+| `sofia@example.com` | Sofia Lim | manager | Sales | Ada Santos |
+| `sam@example.com` | Sam Ortiz | employee | Sales | Sofia Lim |
+| `former@example.com` | Felix Former | employee, inactive | Sales | Sofia Lim |
+
+Dates are relative to the day of seeding, on working days, and obey the leave rules. If a date would cross into another year, move the request so that it stays within one.
+
+- **Leave:** approved vacation for Ben covering today or the next working day; pending vacation for Elena and pending sick leave for Priya; approved leave for Sam next week; one rejected with a note; one half day. This shows every calendar difference: Elena sees Ben only as "On leave", Marco sees Ben, Elena and Priya in full.
+- **Holidays:** New Year's Day, Labor Day (May 1) and Christmas Day of this and next year. **Announcements:** one for everyone with dates, one for Engineering, one for the roles manager and hr, one without dates.
+- **Attendance:** closed entries for the last five working days for Marco, Elena, Ben and Sam, and one stale entry for Sam.
