@@ -14,7 +14,7 @@ export const EmailSchema = z
   .max(254, 'Email is too long')
   .email('Must be a valid email address');
 
-export const USERNAME_MIN_LENGTH = 3;
+export const USERNAME_MIN_LENGTH = 2;
 export const USERNAME_MAX_LENGTH = 30;
 
 /** Never contains "@", so a username cannot be mistaken for an email address. */

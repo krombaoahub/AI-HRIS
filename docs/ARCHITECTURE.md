@@ -285,7 +285,7 @@ Implement these once and use them in every service.
 
 Check them in this order. On PATCH, check the manager only when `managerId` changes. Self-rules come before `canManageRole`.
 
-- **Username** (`UsernameSchema`): 3 to 30 characters, letters, digits, `.`, `_` and `-`, starting with a letter or digit; trimmed and lower-cased. Set by hr or admin on create and changed by them on PATCH, including on their own record. It is a login identifier, so it is returned only in `FullEmployee`, never in `BasicEmployee`. Changing it keeps the person's sessions.
+- **Username** (`UsernameSchema`): 2 to 30 characters, letters, digits, `.`, `_` and `-`, starting with a letter or digit; trimmed and lower-cased. Set by hr or admin on create and changed by them on PATCH, including on their own record. It is a login identifier, so it is returned only in `FullEmployee`, never in `BasicEmployee`. Changing it keeps the person's sessions.
 - **Deactivating** deletes the person's sessions and cancels their pending leave. An open attendance entry stays for HR to correct. Deactivating twice, or reactivating an active person, returns 200 and changes nothing. A reactivated person whose manager is no longer valid gets `managerId: null`.
 - **Resetting a password** sets `mustChangePassword`, deletes the person's sessions and clears their change-password throttle. New accounts also start with `mustChangePassword: true`.
 - **Changing your own password** clears `mustChangePassword` and deletes your other sessions, keeping the current one.
@@ -369,14 +369,14 @@ A failure in either case is an invalid file, as above. `open` itself never write
 Derive the usernames in the order of the `employees` array, inactive ones included:
 
 1. Take the part of the email before the "@", in lower case. Replace each run of characters outside `a-z`, `0-9`, `.`, `_` and `-` with one `-`, then remove leading `.`, `_` and `-`.
-2. If fewer than 3 characters remain, put `user` in front. Cut to 30 characters.
+2. If fewer than 2 characters remain, put `user` in front. Cut to 30 characters.
 3. If an earlier employee has that username, append 2, 3 and so on until it is free, first cutting the base so that the result has at most 30 characters.
 
 | Emails, in file order | Usernames |
 |---|---|
 | `ben@example.com`, `ben@example.org` | `ben`, `ben2` |
 | `o'brien+hr@example.com` | `o-brien-hr` |
-| `al@example.com` | `useral` |
+| `al@example.com`, `a@example.com` | `al`, `usera` |
 
 ---
 
@@ -886,7 +886,7 @@ Split tests into independent files; Vitest runs them in parallel. API tests use 
 
 | File | Covers |
 |---|---|
-| `schemas.test.ts` | shared schemas and date helpers: leap days, time zones around midnight, `zonedDateTimeToIso` across a daylight saving change, half days, `leaveConflicts`, the role matrix, `UsernameSchema` (2, 3, 30 and 31 characters, "@", spaces, leading `.`, upper case) |
+| `schemas.test.ts` | shared schemas and date helpers: leap days, time zones around midnight, `zonedDateTimeToIso` across a daylight saving change, half days, `leaveConflicts`, the role matrix, `UsernameSchema` (1, 2, 30 and 31 characters, "@", spaces, leading `.`, upper case) |
 | `auth.test.ts` | login by email and by username, each in mixed case; cookie attributes, logout, throttle and `Retry-After`; same answer for unknown email, unknown username, wrong and inactive; forced password change; bootstrap admin with the default and a given username |
 | `auth.test.ts`, throttle | after 3 failures by email and 2 by username, the right password gives 401 `INVALID_CREDENTIALS` by either name, not 429; the sixth attempt with one identifier gives 429, for a known and an unknown one alike; success clears the counters of both names; another account from the same IP is not affected |
 | `employees.test.ts` | CRUD, search, every account rule, `USERNAME_TAKEN` on create and PATCH (other case, inactive owner), keeping your own username, login with a changed username, cycle of length 1, 2 and 3 |
