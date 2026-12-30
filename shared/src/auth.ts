@@ -1,19 +1,26 @@
 import { z } from 'zod';
 import { IsoDateSchema } from './dates';
-import {
-  EmailSchema,
-  FullEmployeeSchema,
-  PASSWORD_MAX_LENGTH,
-  PasswordSchema,
-} from './employees';
+import { FullEmployeeSchema, PASSWORD_MAX_LENGTH, PasswordSchema } from './employees';
 
 const ExistingPasswordSchema = z
   .string()
   .min(1, 'Password is required')
   .max(PASSWORD_MAX_LENGTH, 'Password is too long');
 
+/**
+ * `identifier` is an email address or a username. Its format is not checked:
+ * anything that matches no account is answered with INVALID_CREDENTIALS.
+ */
 export const LoginSchema = z
-  .object({ email: EmailSchema, password: ExistingPasswordSchema })
+  .object({
+    identifier: z
+      .string()
+      .trim()
+      .toLowerCase()
+      .min(1, 'Email or username is required')
+      .max(254, 'Email or username is too long'),
+    password: ExistingPasswordSchema,
+  })
   .strict();
 export type LoginDTO = z.infer<typeof LoginSchema>;
 
