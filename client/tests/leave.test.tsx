@@ -1,6 +1,7 @@
+import { ERROR_MESSAGES } from '@app/shared';
 import { screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
-import { failure, mockApi, ok } from './helpers/api';
+import { failure, mockApi, ok, type Reply } from './helpers/api';
 import { balances, currentUser, leaveRequest, uuid } from './helpers/fixtures';
 import { renderApp } from './helpers/render';
 
@@ -193,5 +194,146 @@ describe('approvals', () => {
     await user.keyboard('{ArrowRight}');
     expect(screen.getByRole('tab', { name: 'Approvals' })).toHaveFocus();
     expect(await screen.findByText('No requests waiting for you.')).toBeInTheDocument();
+  });
+});
+
+function everyone(cancel: Reply = ok(leaveRequest({ status: 'cancelled' }))) {
+  let requests = [
+    leaveRequest({ canCancel: true }),
+    leaveRequest({
+      id: uuid(101),
+      employeeId: uuid(6),
+      employeeName: 'Priya Shah',
+      status: 'rejected',
+    }),
+    leaveRequest({
+      id: uuid(102),
+      employeeId: uuid(2),
+      employeeName: 'Hana Reyes',
+      canCancel: true,
+    }),
+  ];
+  return mockApi({
+    'GET /auth/me': ok(currentUser('hr')),
+    'GET /leave-requests': () => ok(requests),
+    [`POST /leave-requests/${uuid(100)}/cancel`]: () => {
+      // Either the cancellation worked or somebody else got there first.
+      requests = requests.map((request) =>
+        request.id === uuid(100)
+          ? leaveRequest({ status: 'cancelled', canCancel: false })
+          : request,
+      );
+      return cancel;
+    },
+  });
+}
+
+const CANCEL_BEN = 'Cancel request of Ben Tan, Vacation, Jan 4, 2027';
+
+describe('all requests', () => {
+  it.each(['hr', 'admin'] as const)('has the tab for %s', async (role) => {
+    mockApi({ 'GET /auth/me': ok(currentUser(role)), 'GET /leave-requests': ok([]) });
+    renderApp('/leave?tab=all');
+    expect(await screen.findByText('No leave requests match.')).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'All requests' })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
+  });
+
+  it.each(['manager', 'employee'] as const)(
+    'falls back to My requests for %s without asking for the company',
+    async (role) => {
+      const api = mockApi({
+        'GET /auth/me': ok(currentUser(role)),
+        'GET /leave-balances': ok(balances),
+        'GET /leave-requests': ok([]),
+      });
+      renderApp('/leave?tab=all');
+      expect(
+        await screen.findByText('You have no leave requests for this year.'),
+      ).toBeInTheDocument();
+      expect(screen.queryByRole('tab', { name: 'All requests' })).not.toBeInTheDocument();
+      expect(api.sent('GET /leave-requests').map((call) => call.query.scope)).toEqual(['mine']);
+    },
+  );
+
+  it('requests what the filters say', async () => {
+    const api = everyone();
+    const user = renderApp('/leave?tab=all');
+    await screen.findByRole('button', { name: CANCEL_BEN });
+    const last = () => api.sent('GET /leave-requests').slice(-1)[0].query;
+    expect(last()).toEqual({ scope: 'company', year: '2026' });
+    await user.selectOptions(screen.getByLabelText('Status'), 'Approved');
+    await user.selectOptions(screen.getByLabelText('Year'), '2027');
+    await waitFor(() =>
+      expect(last()).toEqual({ scope: 'company', year: '2027', status: 'approved' }),
+    );
+    await user.selectOptions(screen.getByLabelText('Status'), 'All');
+    await waitFor(() => expect(last()).toEqual({ scope: 'company', year: '2027' }));
+  });
+
+  it('leaves out own requests and offers cancelling only where allowed', async () => {
+    everyone();
+    renderApp('/leave?tab=all');
+    await screen.findByRole('button', { name: CANCEL_BEN });
+    expect(screen.getByText('Priya Shah, Engineering')).toBeInTheDocument();
+    expect(screen.queryByText(/Hana Reyes, Engineering/)).not.toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: /^Cancel request/ })).toHaveLength(1);
+  });
+
+  it('sends nothing when the request is kept', async () => {
+    const api = everyone();
+    const user = renderApp('/leave?tab=all');
+    const opener = await screen.findByRole('button', { name: CANCEL_BEN });
+    await user.click(opener);
+    const dialog = screen.getByRole('alertdialog', { name: 'Cancel this request?' });
+    expect(dialog).toHaveAccessibleDescription(
+      'Ben Tan, Vacation, Jan 4, 2027 to Jan 6, 2027. Any days charged return to their balance.',
+    );
+    await user.click(within(dialog).getByRole('button', { name: 'Keep request' }));
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    await waitFor(() => expect(opener).toHaveFocus());
+    expect(api.sent(`POST /leave-requests/${uuid(100)}/cancel`)).toHaveLength(0);
+  });
+
+  it('cancels once and reloads with the same filters', async () => {
+    const api = everyone();
+    const user = renderApp('/leave?tab=all');
+    await screen.findByRole('button', { name: CANCEL_BEN });
+    await user.selectOptions(screen.getByLabelText('Status'), 'Pending');
+    await user.click(await screen.findByRole('button', { name: CANCEL_BEN }));
+    const before = api.sent('GET /leave-requests').length;
+    await user.click(
+      within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Cancel request' }),
+    );
+    expect(await screen.findByText('Leave request cancelled.')).toBeInTheDocument();
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: CANCEL_BEN })).not.toBeInTheDocument();
+    const sent = api.sent(`POST /leave-requests/${uuid(100)}/cancel`);
+    expect(sent).toHaveLength(1);
+    expect(sent[0].body).toEqual({});
+    const lists = api.sent('GET /leave-requests');
+    expect(lists).toHaveLength(before + 1);
+    expect(lists[before].query).toEqual({ scope: 'company', year: '2026', status: 'pending' });
+  });
+
+  it('keeps a 409 inside the dialog and reloads the list behind it', async () => {
+    const api = everyone(failure('LEAVE_NOT_CANCELLABLE'));
+    const user = renderApp('/leave?tab=all');
+    await user.click(await screen.findByRole('button', { name: CANCEL_BEN }));
+    const dialog = screen.getByRole('alertdialog');
+    await user.click(within(dialog).getByRole('button', { name: 'Cancel request' }));
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent(
+      ERROR_MESSAGES.LEAVE_NOT_CANCELLABLE,
+    );
+    await waitFor(() =>
+      expect(screen.queryByRole('button', { name: CANCEL_BEN, hidden: true })).toBeNull(),
+    );
+    expect(api.sent('GET /leave-requests')).toHaveLength(2);
+    expect(dialog).toBeInTheDocument();
+    expect(screen.queryByText('Leave request cancelled.')).not.toBeInTheDocument();
+    await user.click(within(dialog).getByRole('button', { name: 'Keep request' }));
+    await waitFor(() => expect(screen.getByRole('heading', { level: 1 })).toHaveFocus());
   });
 });
