@@ -102,6 +102,16 @@ describe('calendar redaction', () => {
     }
   });
 
+  it('refuses the company record lists to a manager', async () => {
+    for (const url of [
+      '/leave-requests?scope=company',
+      '/attendance?scope=company&from=2026-12-01&to=2026-12-31',
+    ]) {
+      const reply = await world.call('manager', 'get', url);
+      expect([url, reply.status, reply.body.code]).toEqual([url, 403, 'FORBIDDEN']);
+    }
+  });
+
   it('gives an employee nothing extra through list filters', async () => {
     const reply = await world.call('employee', 'get', `/leave-requests?employeeId=${IDS.ben}`);
     expect(reply.body.data).toEqual([]);
