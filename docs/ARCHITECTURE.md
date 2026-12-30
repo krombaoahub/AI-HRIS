@@ -1073,7 +1073,7 @@ The three dependent fields of the employee dialog. Hints are linked to their con
 | | editing, and the stored position is not in the list | it stays an option and selected while the department is the stored one |
 | | the department changes | keep the position if the new one has it exactly, else clear it |
 | "Manager" | the people are not loaded | disabled, with the stored manager's name or "Loading...". Saving shows "The managers are not loaded yet" at the field and sends nothing. The existing "Retry" stays for a failed load |
-| | rule `fixed` | read-only `Input` with the name, and the hint "Set automatically: the only manager of this department." |
+| | rule `fixed` | read-only `Input` on `bg-muted` with the name, and the hint "Set automatically: the only manager of this department." |
 | | rule `choice` | `SubtitleSelect` with only those people, and first the option "Choose a manager" (value `""`). Nothing chosen: "Manager is required", and nothing is sent. A stored manager outside the list counts as nothing chosen, so any edit of such a person requires a choice |
 | | rule `free` | as before: `SubtitleSelect` with "None" and everyone active with `canHaveReports`, other than the person |
 

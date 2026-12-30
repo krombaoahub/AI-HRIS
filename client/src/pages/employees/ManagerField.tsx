@@ -32,7 +32,7 @@ export function ManagerField({
     >
       {(props) =>
         fixed ? (
-          <Input {...props} readOnly value={managers[0]?.name ?? ''} />
+          <Input {...props} readOnly className="bg-muted" value={managers[0]?.name ?? ''} />
         ) : (
           <SubtitleSelect
             {...props}

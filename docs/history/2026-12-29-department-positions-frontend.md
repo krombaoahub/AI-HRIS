@@ -29,3 +29,8 @@ They follow the new behaviour: "Position" is a select, "Department" is required,
 On Node 14.21.3 and npm 6.14.18, in `client/`: `npm ci`, `npm run lint`, `npm run typecheck`, `npm test` (151 tests in 16 files) and `npm run build` pass; `npm ls` shows only Vite 4.5.14 and Zod 3.23.8.
 
 Not done: the manual browser check of section 7.3 (360 px, dark mode, keyboard), and any run against the new server.
+
+## Follow-up after integration
+
+- The automatic manager is shown on `bg-muted`, so that the read-only field does not look editable
+- Checked in Chrome with the real server and temporary demo data: adding by Enter and by "Save", duplicates, a position in use, the dependent fields for all three departments, creating an employee, and 375 px wide in dark mode
