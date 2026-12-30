@@ -80,9 +80,18 @@ Every code other than `VALIDATION_ERROR` has an empty `details` array and the fi
 | Cookie | `hris_session`; `HttpOnly`, `SameSite=Strict`, `Path=/api`, `Max-Age` = lifetime, `Secure` when `COOKIE_SECURE=true`. Cleared with the same attributes |
 | Current rights | every request reads the employee fresh from the store, so role changes and deactivation apply at once. Nothing about rights is stored in the session |
 | CSRF | `SameSite=Strict`, plus POST, PUT and PATCH **always** need `Content-Type: application/json`, even when the body is `{}`. A cross-origin page cannot send that, or a DELETE, without a preflight, and there are no CORS headers to allow one. This also covers other ports on `localhost`, which `SameSite` does not. No CSRF token is needed |
-| Login throttle | in memory, per IP plus email: after 5 failures within 15 minutes, further attempts get 429 until 15 minutes after the first failure, without checking the password. Success clears it. The same limit applies to `change-password`, per employee. Cap the map at 10,000 keys, dropping expired and then oldest ones |
-| Login failure | unknown email, wrong password and deactivated account give the same `INVALID_CREDENTIALS`. For an unknown email, still run scrypt against a dummy hash |
+| Login throttle | in memory, 5 failures within 15 minutes, counted from the first failure; details below. The same limit applies to `change-password`, per employee. Cap the map at 10,000 keys, dropping expired and then oldest ones |
+| Login failure | unknown email, unknown username, wrong password and deactivated account give the same `INVALID_CREDENTIALS`. Without a usable account, still run scrypt against a dummy hash |
 | Secrets | hashes, tokens and passwords never appear in responses, logs or the audit log. Nothing is kept in `localStorage` |
+
+**Login by email or username.** `identifier` is trimmed and lower-cased by `LoginSchema`, then compared with both `email` and `username`. Usernames never contain "@" and emails always do, so at most one employee matches. Each attempt uses two counters, both per IP:
+
+| Counter | Key | When it is full |
+|---|---|---|
+| Identifier | the normalised identifier, whether or not it matches an account | 429 with `Retry-After`, without checking the password |
+| Account | the id of the matching active employee; shared by email and username | the attempt fails with `INVALID_CREDENTIALS` even if the password is right; run scrypt against the dummy hash instead of the real one |
+
+Check the identifier counter first; an attempt it refuses does not touch the account counter. An account therefore gets at most 5 real password checks however the two names are mixed. A full account counter must not answer 429: five failures by email followed by a 429 on the first try by username would show that both names exist and belong together. As with every counter, an attempt counts as a failure from the start, so that parallel guesses cannot pass. Success clears the account counter and the identifier counters of the account's email and username.
 
 ---
 
@@ -216,7 +225,7 @@ All ids are UUID v4, set by the server. Text limits are in the shared input sche
 
 | Collection | Fields |
 |---|---|
-| `employees` | `id, name, email` (lower case, unique)`, passwordHash, mustChangePassword, role, status, position, departmentId?, managerId?, hireDate, phone, createdAt, updatedAt` |
+| `employees` | `id, name, email` (lower case, unique)`, username` (lower case, unique)`, passwordHash, mustChangePassword, role, status, position, departmentId?, managerId?, hireDate, phone, createdAt, updatedAt` |
 | `sessions` | `tokenHash, employeeId, createdAt, expiresAt` |
 | `departments` | `id, name` (unique, ignoring case) |
 | `leaveRequests` | `id, employeeId, type, startDate, endDate, dayPart, days, reason, status, decidedById?, decidedAt?, decisionNote, createdAt, updatedAt` |
@@ -268,6 +277,7 @@ Implement these once and use them in every service.
 | Changing your own role to a different one, deactivating, or resetting your own password | 403 `SELF_ACTION_FORBIDDEN` |
 | Removing the last active admin (kept as a safeguard behind the rule above) | 409 `LAST_ADMIN` |
 | Email already used, by an active or inactive employee | 409 `EMAIL_TAKEN` |
+| Username already used, by an active or inactive employee | 409 `USERNAME_TAKEN` |
 | Unknown `departmentId` | 404 `DEPARTMENT_NOT_FOUND` |
 | `managerId` unknown, inactive, or `canHaveReports(role)` is false | 409 `INVALID_MANAGER` |
 | `managerId` is the employee, or somewhere below them | 409 `REPORTING_CYCLE` |
@@ -275,6 +285,7 @@ Implement these once and use them in every service.
 
 Check them in this order. On PATCH, check the manager only when `managerId` changes. Self-rules come before `canManageRole`.
 
+- **Username** (`UsernameSchema`): 3 to 30 characters, letters, digits, `.`, `_` and `-`, starting with a letter or digit; trimmed and lower-cased. Set by hr or admin on create and changed by them on PATCH, including on their own record. It is a login identifier, so it is returned only in `FullEmployee`, never in `BasicEmployee`. Changing it keeps the person's sessions.
 - **Deactivating** deletes the person's sessions and cancels their pending leave. An open attendance entry stays for HR to correct. Deactivating twice, or reactivating an active person, returns 200 and changes nothing. A reactivated person whose manager is no longer valid gets `managerId: null`.
 - **Resetting a password** sets `mustChangePassword`, deletes the person's sessions and clears their change-password throttle. New accounts also start with `mustChangePassword: true`.
 - **Changing your own password** clears `mustChangePassword` and deletes your other sessions, keeping the current one.
@@ -334,7 +345,7 @@ First select people by scope, then redact each request for the viewer. The same 
 ### Persistence: one JSON file
 
 ```json
-{ "version": 1, "employees": [], "sessions": [], "departments": [], "leaveRequests": [], "leaveAdjustments": [], "attendance": [], "holidays": [], "announcements": [], "auditLog": [] }
+{ "version": 2, "employees": [], "sessions": [], "departments": [], "leaveRequests": [], "leaveAdjustments": [], "attendance": [], "holidays": [], "announcements": [], "auditLog": [] }
 ```
 
 `JsonFileDataStore` is used by the running server, `MemoryDataStore` by API tests. Both serialize `mutate`.
@@ -347,6 +358,25 @@ First select people by scope, then redact each request for the viewer. The same 
 - On Windows a rename can fail briefly while another process holds the file. On `EPERM`, `EACCES` or `EBUSY`, retry up to 5 times, waiting 20 ms, 40 ms, 60 ms and so on.
 - A service that finds nothing to change should not call `mutate`.
 - The audit log keeps the newest 10,000 entries. Only one server process may use a data file.
+
+**Upgrade from version 1.** Version 2 adds `username` to `employees`, validated with `UsernameSchema`. In `open`, after parsing the JSON:
+
+1. `version` 1: validate with the version 1 schema, which is the current one with `version: 1` and employees without `username`. Then add the usernames, set `version` to 2 and validate the result with the current schema.
+2. Anything else: validate with the current schema, which accepts only `version` 2.
+
+A failure in either case is an invalid file, as above. `open` itself never writes: the upgraded data is saved by the first change, such as the first login. Until then every start derives the same usernames from the same file. A server older than this version refuses a version 2 file.
+
+Derive the usernames in the order of the `employees` array, inactive ones included:
+
+1. Take the part of the email before the "@", in lower case. Replace each run of characters outside `a-z`, `0-9`, `.`, `_` and `-` with one `-`, then remove leading `.`, `_` and `-`.
+2. If fewer than 3 characters remain, put `user` in front. Cut to 30 characters.
+3. If an earlier employee has that username, append 2, 3 and so on until it is free, first cutting the base so that the result has at most 30 characters.
+
+| Emails, in file order | Usernames |
+|---|---|
+| `ben@example.com`, `ben@example.org` | `ben`, `ben2` |
+| `o'brien+hr@example.com` | `o-brien-hr` |
+| `al@example.com` | `useral` |
 
 ---
 
@@ -361,7 +391,7 @@ The code is in `shared/src/`. Types are inferred from the schemas and share thei
 | `dates.ts` | `IsoDateSchema`, `IsoDateTimeSchema` | `addDays`, `eachDate`, `inclusiveDays`, `dayOfWeek`, `isWorkingDay`, `rangesOverlap`, `dateInTimeZone`, `timeInTimeZone`, `zonedDateTimeToIso`, `isValidTimeZone`, `isRealDate`, `checkDateRange`, `MAX_RANGE_DAYS` |
 | `permissions.ts` | `RoleSchema`, `PermissionSchema`, `ScopeSchema` | `ROLE_PERMISSIONS`, `can`, `canManageRole`, `assignableRoles`, `canHaveReports`, `recordScopesFor`, `calendarScopesFor`, `defaultCalendarScope` |
 | `auth.ts` | `LoginSchema`, `ChangePasswordSchema`, `CurrentUserSchema` | |
-| `employees.ts` | `BasicEmployeeSchema`, `FullEmployeeSchema`, `EmployeeSchema` (union on `access`), `EmployeeStatusSchema`, `CreateEmployeeSchema`, `UpdateEmployeeSchema`, `ResetPasswordSchema`, `UpdateProfileSchema`, `EmployeeListQuerySchema`, `EmailSchema`, `PasswordSchema`, `PhoneSchema` | password length limits |
+| `employees.ts` | `BasicEmployeeSchema`, `FullEmployeeSchema`, `EmployeeSchema` (union on `access`), `EmployeeStatusSchema`, `CreateEmployeeSchema`, `UpdateEmployeeSchema`, `ResetPasswordSchema`, `UpdateProfileSchema`, `EmployeeListQuerySchema`, `EmailSchema`, `UsernameSchema`, `PasswordSchema`, `PhoneSchema` | password and username length limits |
 | `departments.ts` | `DepartmentSchema`, `DepartmentInputSchema` | |
 | `leave.ts` | `LeaveRequestSchema`, `CreateLeaveRequestSchema`, `DecideLeaveRequestSchema`, `LeaveListQuerySchema`, `LeaveBalanceSchema`, `LeaveBalanceSummarySchema`, `LeaveBalanceQuerySchema`, `AdjustLeaveBalanceSchema`, `LeaveTypeSchema`, `BalanceLeaveTypeSchema`, `LeaveStatusSchema`, `DayPartSchema` | `YEARLY_ENTITLEMENT`, `MAX_BACKDATE_DAYS`, `hasBalance`, `countLeaveDays`, `leaveConflicts` |
 | `attendance.ts` | `AttendanceEntrySchema`, `AttendanceTodaySchema`, `AttendanceStateSchema`, `AttendanceListQuerySchema`, `CreateAttendanceEntrySchema`, `CorrectAttendanceEntrySchema` | `STALE_AFTER_HOURS`, `MAX_ENTRY_HOURS` |
@@ -400,6 +430,14 @@ Paths below are relative to `/api/v1`. Rules for all endpoints:
 
 Login always starts a new session and never reuses a token sent by the client. If a valid session cookie came along, that session is deleted.
 
+Login body, where `identifier` is an email address or a username, ignoring case. Its format is not checked, so a malformed email gives 401 and not 400:
+
+```json
+{ "identifier": "employee", "password": "DemoPass123!" }
+```
+
+`CurrentUser`:
+
 ```json
 {
   "data": {
@@ -413,6 +451,7 @@ Login always starts a new session and never reuses a token sent by the client. I
       "departmentName": "Engineering",
       "managerId": "550e8400-e29b-41d4-a716-446655440002",
       "managerName": "Marco Cruz",
+      "username": "employee",
       "role": "employee",
       "status": "active",
       "hireDate": "2024-03-04",
@@ -439,8 +478,8 @@ Login always starts a new session and never reuses a token sent by the client. I
 | POST `/employees/:id/reactivate` | `employees.manage` | `{}` | 200 `FullEmployee` | 404, account rules |
 | POST `/employees/:id/reset-password` | `employees.manage` | `ResetPasswordSchema` | 204 | 404, account rules |
 
-- Each entry is `FullEmployee` when `canSeeFull`, otherwise `BasicEmployee`. An unprivileged viewer can never find out a colleague's role, phone, hire date or status.
-- `search` matches name, email or position, ignoring case, as a substring. Order: name.
+- Each entry is `FullEmployee` when `canSeeFull`, otherwise `BasicEmployee`. An unprivileged viewer can never find out a colleague's username, role, phone, hire date or status.
+- `search` matches name, email or position, ignoring case, as a substring. It does not match usernames, which would reveal them. Order: name.
 - PATCH leaves omitted fields unchanged. `null` is accepted only for `departmentId` and `managerId`. `updatedAt` always changes. HR and admins may PATCH their own record, except their role.
 
 ```json
@@ -458,6 +497,23 @@ Login always starts a new session and never reuses a token sent by the client. I
       "managerName": "Marco Cruz"
     }
   ]
+}
+```
+
+Create body. PATCH takes any of these fields except `temporaryPassword`:
+
+```json
+{
+  "name": "Nina Park",
+  "email": "nina@example.com",
+  "username": "nina",
+  "role": "employee",
+  "position": "Designer",
+  "departmentId": "550e8400-e29b-41d4-a716-446655440010",
+  "managerId": "550e8400-e29b-41d4-a716-446655440002",
+  "hireDate": "2027-01-04",
+  "phone": "",
+  "temporaryPassword": "Welcome-2027"
 }
 ```
 
@@ -656,7 +712,7 @@ GET `/audit-log` (permission `audit.view`, query `AuditListQuerySchema`) returns
 }
 ```
 
-Every action in `AuditActionSchema` is written when it succeeds. A PATCH that changes the role writes `employee.role_changed` in addition to `employee.updated` (the latter only if other fields changed). `employee.updated` names the changed fields, not their values. Deactivating writes only `employee.deactivated`, whose summary gives the number of requests it cancelled. For `auth.*` the target is the actor. The target of `leave.balance_adjusted` is the employee; otherwise it is the changed record. Only successful sign-ins are recorded.
+Every action in `AuditActionSchema` is written when it succeeds. A PATCH that changes the role writes `employee.role_changed` in addition to `employee.updated` (the latter only if other fields changed). `employee.updated` names the changed fields, such as `username`, not their values. Deactivating writes only `employee.deactivated`, whose summary gives the number of requests it cancelled. For `auth.*` the target is the actor. The target of `leave.balance_adjusted` is the employee; otherwise it is the changed record. Only successful sign-ins are recorded, without saying whether the email or the username was used.
 
 ---
 
@@ -668,7 +724,7 @@ Every action in `AuditActionSchema` is written when it succeeds. A PATCH that ch
 
 | Path | Nav label and `h1` | Needs | Content |
 |---|---|---|---|
-| `/login` | "Sign in" (not in nav) | signed out | labels "Email", "Password"; button "Sign in" |
+| `/login` | "Sign in" (not in nav) | signed out | labels "Email or username", "Password"; button "Sign in"; details under Pages |
 | `/change-password` | "Change password" (not in nav) | signed in | shown instead of every page while `mustChangePassword` |
 | `/` | "Dashboard" | - | time card, balances, approvals, out today, holidays, announcements, headcount |
 | `/calendar` | "Calendar" | - | below |
@@ -735,6 +791,8 @@ Labels in `labels.ts`: roles "Admin", "HR", "Manager", "Employee"; leave types "
 
 ### Pages
 
+**Sign in.** "Email or username" is `type="text"`, not `email`, with `autocomplete="username"`, `autocapitalize="none"` and `spellcheck="false"`; "Password" has `autocomplete="current-password"`. An empty first field shows "Email or username is required" and sends nothing. `INVALID_CREDENTIALS` and `TOO_MANY_ATTEMPTS` show their message in the form's `Alert`, and the values stay.
+
 **Time card** (dashboard and attendance): region `aria-label="Time in and out"` with the state label, today's worked time as "7 h 30 min", and since when. One button: "Time in" unless `state` is `working`, then "Time out". If `staleCount > 0`: "You have an entry without a time out. Ask HR to correct it." On a 409, reload and show the message. The card may tick a clock, computed from `serverTime` plus elapsed time.
 
 **Dashboard.** Regions labelled "Leave balances", "Out today" (empty: "Nobody is out today."), "Upcoming holidays", "Announcements", and where not null "Pending approvals" (count, link "Review requests" to `/leave?tab=approvals`) and "Headcount".
@@ -773,7 +831,7 @@ Half days add ` (morning)` or ` (afternoon)`, before ` (pending)`.
 | Filters | "Year" select as in My requests (default: this year), and a `NativeSelect` labelled "Status": "All" (default, value `""`), "Pending", "Approved", "Rejected", "Cancelled" |
 | Data | `GET /leave-requests?scope=company&year=<year>`, plus `&status=<status>` unless "All". Leave out the viewer's own requests, which are under My requests |
 | Rows | `LeaveRow` with the employee, in server order. Empty: "No leave requests match." |
-| Row button | only when `canCancel`: text "Cancel request", `aria-label` `Cancel request of <employee>, <type label>, <start date as shown in the row>` |
+| Row button | only when `canCancel`: text "Cancel request", `aria-label` `Cancel request of <employee>, <type label>, <start date as shown in the row>`; half days add `, <day part label>`, so `, Morning` or `, Afternoon`, because one person can have both on the same date |
 | Confirmation | `alertdialog` "Cancel this request?", description `<employee>, <type label>, <dates as shown in the row>. Any days charged return to their balance.`, buttons "Cancel request" and "Keep request" |
 | Confirming | `POST /leave-requests/:id/cancel` with `{}`; then close, reload with the same filters, and show the status text "Leave request cancelled." |
 | `LEAVE_NOT_CANCELLABLE` | the message stays inside the dialog, and the list behind reloads |
@@ -784,11 +842,11 @@ The adjustment form is on another page:
 
 **Attendance.** Below the time card, history with "From" and "To" (default: current month to today) and, with more than one scope, a "View" select ("My records", "My team", "Everyone"). Columns Date, Employee (not for own), Time in, Time out, Worked, Notes. Times are `HH:mm` in the company zone, with "(+1 day)" when out is on a later date. Stale entries show "Missing time out", corrected ones "Corrected by <name>: <reason>". With `attendance.correct`: "Add entry", and "Correct" per row except your own, with "Employee" (add only), "Date in", "Time in", "Date out", "Time out", "Reason", converted by `zonedDateTimeToIso`. Send only changed times. Empty: "No attendance records in this period."
 
-**Employees.** "Search" (300 ms debounce), "Department" and, for `employees.manage`, "Status". Selecting a name opens dialog "Employee details". For `employees.manage`: "Add employee", and per row, only when `canManageRole`: "Edit", "Reset password", "Deactivate" or "Reactivate". Hide "Reset password" and "Deactivate" for yourself, and disable your own "Role" field. Form labels: "Name", "Email", "Role" (`assignableRoles`), "Position", "Department", "Manager" (active, `canHaveReports`, not themselves), "Hire date", "Phone", "Temporary password" (create and reset). Edit sends only changed fields. Details show balances and "Adjust balance" to those with the permission, except for yourself. Empty: "No employees match."
+**Employees.** "Search" (300 ms debounce), "Department" and, for `employees.manage`, "Status". Selecting a name opens dialog "Employee details". For `employees.manage`: "Add employee", and per row, only when `canManageRole`: "Edit", "Reset password", "Deactivate" or "Reactivate". Hide "Reset password" and "Deactivate" for yourself, and disable your own "Role" field. Form labels: "Name", "Email", "Username" (after "Email", `type="text"`, `autocomplete="off"`, `autocapitalize="none"`, `spellcheck="false"`), "Role" (`assignableRoles`), "Position", "Department", "Manager" (active, `canHaveReports`, not themselves), "Hire date", "Phone", "Temporary password" (create and reset). Edit sends only changed fields. `USERNAME_TAKEN`, like `EMAIL_TAKEN`, shows its message in the `Alert` inside the dialog, which stays open with all values kept. Details show "Username" after "Email" when `access` is `full`, and nothing in its place when it is `basic`; the table has no username column. Details show balances and "Adjust balance" to those with the permission, except for yourself. Empty: "No employees match."
 
 **Departments, holidays, announcements.** "Add department", "Add holiday", "Add announcement"; row buttons "Edit" and "Delete"; the delete confirmation is titled "Delete department?", "Delete holiday?" or "Delete announcement?" with "Delete" and "Cancel". Announcement fields: "Title", "Message", "Audience" ("Everyone", "Departments", "Roles") with checkbox groups, "Start date", "End date" (optional). With only `announcements.manageDepartment` the audience is fixed to the own department and shown as text; without a department, "Add announcement" is hidden. Empty: "No departments yet.", "No holidays for this year.", "No announcements."
 
-**Profile.** Own record, form "Phone" with "Save", and the change-password form: "Current password", "New password", "Confirm new password" (checked in the client only), button "Change password". Use the right `autocomplete` values.
+**Profile.** Own record, including "Username" (read-only here), form "Phone" with "Save", and the change-password form: "Current password", "New password", "Confirm new password" (checked in the client only), button "Change password". Use the right `autocomplete` values.
 
 ---
 
@@ -797,6 +855,8 @@ The adjustment form is on another page:
 - [ ] Every command in 7.4 passes in both packages, and the smoke test in 7.5 passes
 - [ ] No request returns data the viewer's role may not see, checked on raw JSON (7.1)
 - [ ] Every permission in the matrix is enforced by the server for all four roles
+- [ ] Every account can sign in with its email or its username, ignoring case, and failures do not reveal which accounts exist
+- [ ] A version 1 data file opens with all its data, and its users can sign in with their email and with the derived username
 - [ ] hr and admin can cancel another person's pending or approved leave in the UI, after a confirmation; other roles are never offered it
 - [ ] Invalid payloads return 400 `VALIDATION_ERROR`; every error body matches `ApiErrorSchema`
 - [ ] Changes persist across a server restart and update the UI without a page reload
@@ -819,16 +879,17 @@ Split tests into independent files; Vitest runs them in parallel. API tests use 
 - An employee sees a department colleague's approved leave as `absence` with exactly the keys of `CalendarAbsenceSchema`, and the reason, the type and the request id appear nowhere. A colleague's pending, rejected or cancelled leave does not appear at all. Leave in another department does not appear.
 - A manager sees direct reports' pending and approved leave in full, also in another department, but a non-report in the own department as `absence`.
 - hr and admin see everything. `scope=company` gives 403 to manager and employee, as do `team` and `company` on leave and attendance lists for an employee.
-- A colleague's request gives 404 on GET, decide (as manager) and cancel. `/employees` gives other people's phone, role, hire date only with `access: "full"`.
+- A colleague's request gives 404 on GET, decide (as manager) and cancel. `/employees` gives other people's username, phone, role, hire date only with `access: "full"`, and searching for a username that differs from the name, email and position finds nothing.
 - Announcements for another department or role are missing from the list, calendar and dashboard, and give 404 on PUT. `outToday` has only its three keys for all roles.
 
 ### 7.2 Other server tests
 
 | File | Covers |
 |---|---|
-| `schemas.test.ts` | shared schemas and date helpers: leap days, time zones around midnight, `zonedDateTimeToIso` across a daylight saving change, half days, `leaveConflicts`, the role matrix |
-| `auth.test.ts` | login, cookie attributes, logout, throttle and `Retry-After`, same answer for unknown, wrong and inactive, forced password change |
-| `employees.test.ts` | CRUD, search, every account rule, cycle of length 1, 2 and 3 |
+| `schemas.test.ts` | shared schemas and date helpers: leap days, time zones around midnight, `zonedDateTimeToIso` across a daylight saving change, half days, `leaveConflicts`, the role matrix, `UsernameSchema` (2, 3, 30 and 31 characters, "@", spaces, leading `.`, upper case) |
+| `auth.test.ts` | login by email and by username, each in mixed case; cookie attributes, logout, throttle and `Retry-After`; same answer for unknown email, unknown username, wrong and inactive; forced password change; bootstrap admin with the default and a given username |
+| `auth.test.ts`, throttle | after 3 failures by email and 2 by username, the right password gives 401 `INVALID_CREDENTIALS` by either name, not 429; the sixth attempt with one identifier gives 429, for a known and an unknown one alike; success clears the counters of both names; another account from the same IP is not affected |
+| `employees.test.ts` | CRUD, search, every account rule, `USERNAME_TAKEN` on create and PATCH (other case, inactive owner), keeping your own username, login with a changed username, cycle of length 1, 2 and 3 |
 | `organization.test.ts` | departments and holidays CRUD and conflicts |
 | `leave.test.ts` | day counts, each filing error, reserve and return of days, recount on approval, year limits, no self-approval, second decision 409, 10 parallel requests cannot overdraw |
 | `calendar.test.ts` | range edges, order, default scopes, dated and undated announcements |
@@ -836,7 +897,7 @@ Split tests into independent files; Vitest runs them in parallel. API tests use 
 | `attendance.test.ts` | server time only, second time-in 409, parallel time-ins create one entry, past midnight, stale entry, several entries, corrections and overlap |
 | `dashboard.test.ts`, `audit.test.ts` | per role; no secrets or reasons in the audit log; paging |
 | `http.test.ts` | one test per general error code; 415 without a content type; OPTIONS 404; HEAD; unknown route 404 signed out; logging without the query; 500 hides the message (silence `console.error`) |
-| `jsonFileDataStore.test.ts` | temporary directory; reopen keeps data; 50 parallel changes; a throwing change alters nothing; invalid file rejected and left untouched |
+| `jsonFileDataStore.test.ts` | temporary directory; reopen keeps data; 50 parallel changes; a throwing change alters nothing; invalid file rejected and left untouched; version 1 upgrade: the examples of section 3, the length limit with a suffix, same result on a second open, file unchanged by `open` and version 2 after the first change; invalid version 1 file, version 2 file without usernames and unknown version rejected and left untouched |
 | `seed.test.ts` | seeded data passes the database schema; refuses to overwrite and to run in production |
 
 ### 7.3 Client
@@ -848,7 +909,9 @@ One file per page plus `http.test.ts` (every row of the failure table, the empty
 - Navigation and page access for each of the four roles. A forbidden page sends no data request.
 - Calendar: scope options per role, item texts, pending and half-day marks, `absence` details show no type, requested range covers whole weeks, an outdated response is ignored.
 - Leave: field errors send nothing; approve and reject; reject needs a note; buttons follow `canDecide` and `canCancel`.
-- Leave, "All requests": the tab exists for hr and admin only; for manager and employee `?tab=all` shows My requests and sends no `scope=company` request. Filters request the right URL. The viewer's own requests are left out. Only rows with `canCancel` have the button. "Keep request" sends nothing; "Cancel request" sends one POST, reloads with the same filters and shows "Leave request cancelled."; a 409 stays inside the dialog.
+- Leave, "All requests": the tab exists for hr and admin only; for manager and employee `?tab=all` shows My requests and sends no `scope=company` request. Filters request the right URL. The viewer's own requests are left out. Only rows with `canCancel` have the button. "Keep request" sends nothing; "Cancel request" sends one POST, reloads with the same filters and shows "Leave request cancelled."; a 409 stays inside the dialog. Morning and afternoon requests of one person on one date have different button names.
+- Sign in: an email and a username are both sent as `identifier`; empty fields send nothing; the field has `autocomplete="username"`.
+- Employees: create sends `username`; an edit that changes only the username sends only that; `USERNAME_TAKEN` keeps the dialog open with its values; details show "Username" for a full record and not for a basic one. My profile shows the own username.
 - Time card: each state, stale notice, 409 reloads.
 - Dialogs: name and description, Escape cancels, locked while pending, failure stays inside, focus returns. Opening one logs no `console.error` or `console.warn`.
 
@@ -879,7 +942,7 @@ npm run build
 ### 7.5 Smoke test of the built application
 
 1. In `server/`, run `npm run build`, set `DATA_FILE` to a temporary path, then `npm run seed` and `npm start`. This proves that `@app/shared` and `zod` resolve under plain Node.
-2. Sign in, time in, stop the server, start it again with the same `DATA_FILE`: the session and the entry are still there.
+2. Sign in with an email, sign out, sign in with the username, time in, stop the server, start it again with the same `DATA_FILE`: the session and the entry are still there.
 3. In `client/`, run `npm start` and sign in through `http://localhost:4180`. Check that `http://localhost:4180/api/v1/auth/me` works with the cookie through the proxy.
 4. Stop both, then run `npm run dev` in both and load `http://localhost:5180/login` in a browser. The page must render, which proves that `fs.allow` and the alias are right. `/@fs/<absolute path>/server/data/hris.json` must give 403.
 5. Stop every process and delete the temporary file.
@@ -1372,6 +1435,7 @@ Server environment variables, read from the process environment (no `.env` loade
 | `SESSION_TTL_HOURS` | `12` | integer 1 to 168 |
 | `COOKIE_SECURE` | `false` | `true` or `false`; must be `true` behind HTTPS. Log a warning when `NODE_ENV=production` and it is `false` |
 | `BOOTSTRAP_ADMIN_NAME`, `BOOTSTRAP_ADMIN_EMAIL`, `BOOTSTRAP_ADMIN_PASSWORD` | unset | all three or none; same rules as creating an employee |
+| `BOOTSTRAP_ADMIN_USERNAME` | `admin` | `UsernameSchema`; used only together with the three above |
 
 Client variables, read by `vite.config.ts`: `CLIENT_PORT` (5180), `CLIENT_PREVIEW_PORT` (4180), `API_PROXY_TARGET` (`http://127.0.0.1:4100`). In PowerShell: `$env:PORT = '4200'; npm start`.
 
@@ -1379,25 +1443,25 @@ Client variables, read by `vite.config.ts`: `CLIENT_PORT` (5180), `CLIENT_PREVIE
 
 ### First admin
 
-On start, if there is **no active admin** and the bootstrap variables are set, create one with position "Administrator", no department or manager, hired today and `mustChangePassword: true`. Log the email, never the password. If the email is already used, exit with code 1. If an active admin exists, ignore the variables. With neither an admin nor the variables, log a warning that names them and start anyway. This creation writes no audit entry.
+On start, if there is **no active admin** and the bootstrap variables are set, create one with position "Administrator", no department or manager, hired today and `mustChangePassword: true`. Log the email and username, never the password. If the email or the username is already used, log which variable to change and exit with code 1. If an active admin exists, ignore the variables. With neither an admin nor the variables, log a warning that names them and start anyway. This creation writes no audit entry.
 
 ### Demo data
 
-`npm run build`, then `npm run seed` in `server/`, with the server stopped. It never runs by itself. It refuses with exit code 1 when `NODE_ENV=production`, always, and when the data file already has employees, unless called as `npm run seed -- --force`, which replaces everything. It prints the logins.
+`npm run build`, then `npm run seed` in `server/`, with the server stopped. It never runs by itself. It refuses with exit code 1 when `NODE_ENV=production`, always, and when the data file already has employees, unless called as `npm run seed -- --force`, which replaces everything. It prints the logins, each with username and email, and the password.
 
-All demo passwords are `DemoPass123!`, with `mustChangePassword: false`.
+Sign in with the username or the email. All demo passwords are `DemoPass123!`, with `mustChangePassword: false`.
 
-| Email | Name | Role | Department | Manager |
-|---|---|---|---|---|
-| `admin@example.com` | Ada Santos | admin | People Operations | - |
-| `hr@example.com` | Hana Reyes | hr | People Operations | Ada Santos |
-| `manager@example.com` | Marco Cruz | manager | Engineering | Ada Santos |
-| `employee@example.com` | Elena Garcia | employee | Engineering | Marco Cruz |
-| `ben@example.com` | Ben Tan | employee | Engineering | Marco Cruz |
-| `priya@example.com` | Priya Shah | employee | Sales | Marco Cruz |
-| `sofia@example.com` | Sofia Lim | manager | Sales | Ada Santos |
-| `sam@example.com` | Sam Ortiz | employee | Sales | Sofia Lim |
-| `former@example.com` | Felix Former | employee, inactive | Sales | Sofia Lim |
+| Username | Email | Name | Role | Department | Manager |
+|---|---|---|---|---|---|
+| `admin` | `admin@example.com` | Ada Santos | admin | People Operations | - |
+| `hr` | `hr@example.com` | Hana Reyes | hr | People Operations | Ada Santos |
+| `manager` | `manager@example.com` | Marco Cruz | manager | Engineering | Ada Santos |
+| `employee` | `employee@example.com` | Elena Garcia | employee | Engineering | Marco Cruz |
+| `ben` | `ben@example.com` | Ben Tan | employee | Engineering | Marco Cruz |
+| `priya` | `priya@example.com` | Priya Shah | employee | Sales | Marco Cruz |
+| `sofia` | `sofia@example.com` | Sofia Lim | manager | Sales | Ada Santos |
+| `sam` | `sam@example.com` | Sam Ortiz | employee | Sales | Sofia Lim |
+| `former` | `former@example.com` | Felix Former | employee, inactive | Sales | Sofia Lim |
 
 Dates are relative to the day of seeding, on working days, and obey the leave rules. If a date would cross into another year, move the request so that it stays within one.
 
