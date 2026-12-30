@@ -330,7 +330,7 @@ describe('first admin and configuration', () => {
     });
     const before = world.store.read().employees.length;
     await expect(
-      bootstrapAdmin(world.store, { ...options, admin: { ...admin, username: 'userhr' } }),
+      bootstrapAdmin(world.store, { ...options, admin: { ...admin, username: 'hr' } }),
     ).rejects.toThrow(/BOOTSTRAP_ADMIN_USERNAME is already used/);
     expect(world.store.read().employees).toHaveLength(before);
   });

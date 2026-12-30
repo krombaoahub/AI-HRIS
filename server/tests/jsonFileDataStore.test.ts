@@ -132,7 +132,7 @@ describe('version 1 upgrade', () => {
     [
       'short names',
       ['al@example.com', 'al@example.org', "'@x.io", '_a@x.io'],
-      ['useral', 'useral2', 'user', 'usera'],
+      ['al', 'al2', 'user', 'usera'],
     ],
     ['long names', [`${long}@a.io`, `${long}@b.io`], [cut, `${cut.slice(0, 29)}2`]],
     ['a taken suffix', ['ben2@x.io', 'ben@x.io', 'ben@y.io'], ['ben2', 'ben', 'ben3']],

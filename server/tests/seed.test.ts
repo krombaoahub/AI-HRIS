@@ -32,7 +32,7 @@ describe('seed', () => {
     expect(() => DatabaseSchema.parse(db)).not.toThrow();
     expect(db.employees.map(({ username, email }) => ({ username, email }))).toEqual(SEED_ACCOUNTS);
     expect(db.employees.map((item) => item.username)).toEqual(
-      ['admin', 'userhr', 'manager', 'employee', 'ben', 'priya', 'sofia', 'sam', 'former'],
+      ['admin', 'hr', 'manager', 'employee', 'ben', 'priya', 'sofia', 'sam', 'former'],
     );
     expect(db.employees).toHaveLength(9);
     for (const leave of db.leaveRequests) {
@@ -61,7 +61,7 @@ describe('seed', () => {
       scryptCost: 1024,
       now: () => new Date(at),
     });
-    for (const identifier of ['admin', 'UserHR', 'hr@example.com', 'manager', 'employee']) {
+    for (const identifier of ['admin', 'HR', 'hr@example.com', 'manager', 'employee']) {
       const reply = await request(app)
         .post('/api/v1/auth/login')
         .send({ identifier, password: DEMO_PASSWORD });

@@ -61,12 +61,12 @@ Run on Node 14.21.3 and npm 6.14.18.
 ### Rationale and decisions
 
 - The contract is `docs/ARCHITECTURE.md` and `shared/src/` from `feature/username-login`.
-- The demo HR account has the username `userhr`, not `hr` as the architecture document says: `UsernameSchema` needs 3 characters and `shared/` wins. The upgrade of an old seeded file derives the same name. The document's demo table still needs correcting.
+- `USERNAME_MIN_LENGTH` is 2 (changed in `shared/` by commit `9e0d2bc`), so the demo HR account is `hr`, as in the architecture document, and the upgrade keeps two-character names such as `al`.
 
 ### Validation
 
 Node 14.21.3.
 
 - `npm ci`, `npm run typecheck`, `npm run build`: passed
-- `npm test`: 210 tests in 15 files passed
+- `npm test`: 210 tests in 15 files passed; after the minimum became 2, typecheck and build passed again and 211 tests in 15 files passed (the smoke test was not repeated)
 - Smoke test on port 4102 with temporary data files: fresh seed and login by email, username and mixed case; a version 1 file written by the server at `8e45ac1`, unchanged by the start, login by both names, version 2 after the first login and after a restart

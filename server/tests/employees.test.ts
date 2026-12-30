@@ -68,7 +68,7 @@ describe('employees', () => {
       [{ username: ' BEN ' }, 409, 'USERNAME_TAKEN'],
       [{ username: 'colin' }, 409, 'USERNAME_TAKEN'],
       [{ username: 'ben', departmentId: UNKNOWN_ID }, 409, 'USERNAME_TAKEN'],
-      [{ username: 'ab' }, 400, 'VALIDATION_ERROR'],
+      [{ username: 'a' }, 400, 'VALIDATION_ERROR'],
       [{ username: 'nina@example.com' }, 400, 'VALIDATION_ERROR'],
       [{ username: undefined }, 400, 'VALIDATION_ERROR'],
       [{ departmentId: UNKNOWN_ID }, 404, 'DEPARTMENT_NOT_FOUND'],
@@ -91,7 +91,7 @@ describe('employees', () => {
     const world = await createWorld();
     const signIn = (identifier: string) =>
       world.call(null, 'post', '/auth/login', { identifier, password: PASSWORD });
-    for (const username of ['PRIYA', 'UserHR']) {
+    for (const username of ['PRIYA', 'HR']) {
       expect((await patch(world, IDS.ben, { username })).body.code).toBe('USERNAME_TAKEN');
     }
     await world.call('hr', 'post', `/employees/${IDS.colin}/deactivate`);

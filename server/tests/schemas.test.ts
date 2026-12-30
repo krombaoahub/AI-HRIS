@@ -38,11 +38,11 @@ describe('dates', () => {
 });
 
 describe('usernames', () => {
-  it.each(['abc', 'a'.repeat(30), '1.a_b-c'])('accepts %s', (value) => {
+  it.each(['ab', 'abc', 'a'.repeat(30), '1.a_b-c'])('accepts %s', (value) => {
     expect(UsernameSchema.safeParse(value).success).toBe(true);
   });
 
-  it.each(['ab', 'a'.repeat(31), 'a@b.co', 'a b', '.abc', '_abc', '-abc', '', 'n\u00e9e'])(
+  it.each(['a', 'a'.repeat(31), 'a@b.co', 'a b', '.abc', '_abc', '-abc', '', 'n\u00e9e'])(
     'rejects "%s"',
     (value) => {
       expect(UsernameSchema.safeParse(value).success).toBe(false);

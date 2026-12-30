@@ -40,8 +40,7 @@ const PEOPLE: Person[] = [
   ['sam', 'Sam Ortiz', 'employee', 'Sales', 'sofia', 'Account Executive'],
   ['former', 'Felix Former', 'employee', 'Sales', 'sofia', 'Account Executive'],
 ].map(([key, name, role, department, manager, position]) => ({
-  // "hr" is too short for a username; an upgraded data file derives the same "userhr".
-  username: key === 'hr' ? 'userhr' : (key as string),
+  username: key as string,
   email: `${key}@example.com`,
   name: name as string,
   role: role as Role,
