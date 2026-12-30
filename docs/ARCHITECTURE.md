@@ -1083,6 +1083,7 @@ Run in both `server/` and `client/`, with `node -v` printing `v14.21.3` (section
 npm ci
 npm ls vite
 npm ls zod
+npm run lint
 npm run typecheck
 npm test
 npm run build
@@ -1102,7 +1103,7 @@ npm run build
 
 ## 8. Packages and Versions
 
-Use these exact versions, without `^` or `~`. Commit the lockfiles. Both packages have the scripts `dev`, `build`, `start`, `typecheck` and `test`.
+Use these exact versions, without `^` or `~`. Commit the lockfiles. Both packages have the scripts `dev`, `build`, `start`, `lint`, `typecheck` and `test`.
 
 ### 8.1 `server/package.json`
 
@@ -1119,6 +1120,7 @@ Use these exact versions, without `^` or `~`. Commit the lockfiles. Both package
     "build": "npm run clean && tsc -p tsconfig.build.json && npm run link-shared",
     "start": "node dist/server/src/index.js",
     "seed": "node dist/server/src/seed.js",
+    "lint": "eslint --no-eslintrc -c .eslintrc.cjs --max-warnings 0 --ext .ts src tests vitest.config.ts ../shared/src",
     "typecheck": "tsc --noEmit",
     "test": "vitest run --passWithNoTests"
   },
@@ -1130,6 +1132,9 @@ Use these exact versions, without `^` or `~`. Commit the lockfiles. Both package
     "@types/express": "4.17.21",
     "@types/node": "14.18.63",
     "@types/supertest": "6.0.2",
+    "@typescript-eslint/eslint-plugin": "5.62.0",
+    "@typescript-eslint/parser": "5.62.0",
+    "eslint": "8.57.1",
     "supertest": "6.3.4",
     "tsc-watch": "6.2.1",
     "typescript": "5.4.5",
@@ -1153,6 +1158,7 @@ No `cookie-parser` or rate-limit package: parsing one cookie and counting failur
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "start": "vite preview",
+    "lint": "eslint --max-warnings 0 --ext .ts,.tsx src tests vite.config.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run --passWithNoTests"
   },
@@ -1178,8 +1184,12 @@ No `cookie-parser` or rate-limit package: parsing one cookie and counting failur
     "@types/node": "14.18.63",
     "@types/react": "18.2.79",
     "@types/react-dom": "18.2.25",
+    "@typescript-eslint/eslint-plugin": "5.62.0",
+    "@typescript-eslint/parser": "5.62.0",
     "@vitejs/plugin-react": "4.2.1",
     "autoprefixer": "10.7.1",
+    "eslint": "8.57.1",
+    "eslint-plugin-react-hooks": "4.6.2",
     "jsdom": "20.0.3",
     "postcss": "8.5.35",
     "tailwindcss": "3.4.19",
@@ -1205,6 +1215,7 @@ Before changing a pin, run `npm view <pkg>@<version> version engines`. Stay **in
 
 - Investigate any `notsup` or `Unsupported engine` warning that names a package loaded by our code or tooling.
 - No engine field is not proof. Vitest loads packages directly in Node 14, which cannot parse newer syntax such as `??=`. Confirm that `npm test` and `npm run build` both work. If one package fails, use the nearest older version in the same major and report it.
+- ESLint stays on 8.x and `@typescript-eslint` on 5.x. ESLint 9 and `@typescript-eslint` 6 do not support Node 14. The server's `lint` script also covers `shared/src`.
 - Tailwind stays on 3.x. Version 4 does not support this Node version.
 - If tests become much slower because `lucide-react` loads every icon file, add an alias under `test` in `vite.config.ts` from `lucide-react` to `node_modules/lucide-react/dist/cjs/lucide-react.js`, after checking that the file exists, and report it.
 
