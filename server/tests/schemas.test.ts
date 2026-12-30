@@ -94,6 +94,9 @@ describe('positions', () => {
     expect(repeated.success ? [] : repeated.error.issues[0].path).toEqual([1]);
     expect(PositionsSchema.safeParse(['  ']).success).toBe(false);
     expect(PositionsSchema.safeParse(['a'.repeat(101)]).success).toBe(false);
+    // NAME_MAX_LENGTH is 80: the longest accepted position and the first refused one.
+    expect(PositionsSchema.safeParse(['a'.repeat(80)]).success).toBe(true);
+    expect(PositionsSchema.safeParse(['a'.repeat(81)]).success).toBe(false);
     const many = Array.from({ length: 51 }, (_, index) => `Job ${index}`);
     expect(PositionsSchema.safeParse(many.slice(1)).success).toBe(true);
     expect(PositionsSchema.safeParse(many).success).toBe(false);

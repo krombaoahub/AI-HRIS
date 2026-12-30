@@ -337,3 +337,54 @@ describe('the managers of everyone else', () => {
     expect(await reactivated()).toBe(IDS.sofia);
   });
 });
+
+describe('reports that block a replacement, and stored managers that are no longer valid', () => {
+  it('blocks a manager with a report of another role or another department, even with a successor', async () => {
+    const { world, support, first, second, create, department, patch, deactivate, addManager } =
+      await team();
+    const boss = await addManager();
+    const other = await addManager();
+    // Legal has no managers, so an employee there may report to anyone active with reports.
+    const legal = await department('Legal');
+    const specialist = await create(support, boss, 'hr');
+    const legalReport = await create(legal, boss);
+
+    expect(outcome(await deactivate(boss))).toEqual([409, 'HAS_DIRECT_REPORTS']);
+    expect(outcome(await patch(boss, { role: 'employee' }))).toEqual([409, 'HAS_DIRECT_REPORTS']);
+
+    // Once both report elsewhere, the replacement goes through.
+    expect(outcome(await patch(specialist, { managerId: other }))).toEqual(OK);
+    expect(outcome(await deactivate(boss))).toEqual([409, 'HAS_DIRECT_REPORTS']);
+    expect(outcome(await patch(legalReport, { managerId: null }))).toEqual(OK);
+    expect(outcome(await deactivate(boss))).toEqual(OK);
+    expect(managersOf(world, first, second)).toEqual([other, other]);
+  });
+
+  it('reactivates an employee without a manager when the stored one is inactive and none is left', async () => {
+    const { world, first, second, gone, support, reactivate, deactivate, addManager } = await team();
+    const boss = await addManager();
+    // The employees of Support report to Marco for the moment, so the boss can leave.
+    await world.store.mutate((draft) => {
+      draft.employees
+        .filter((item) => item.departmentId === support && item.role === 'employee')
+        .forEach((item) => (item.managerId = IDS.manager));
+    });
+    expect(outcome(await deactivate(boss))).toEqual(OK);
+    await world.store.mutate((draft) => {
+      draft.employees.find((item) => item.id === gone)!.managerId = boss;
+    });
+    expect(outcome(await reactivate(gone))).toEqual(OK);
+    expect(managersOf(world, gone, first, second)).toEqual([null, IDS.manager, IDS.manager]);
+  });
+
+  it('does not check the stored manager of a free employee on a change of the phone', async () => {
+    const { world, first, gone, patch } = await team();
+    // gone is inactive, so it is not a valid manager, yet it is stored.
+    await world.store.mutate((draft) => {
+      draft.employees.find((item) => item.id === first)!.managerId = gone;
+    });
+    expect(outcome(await patch(first, { phone: '1' }))).toEqual(OK);
+    expect(managersOf(world, first)).toEqual([gone]);
+    expect(outcome(await patch(first, { managerId: IDS.admin }))).toEqual(OK);
+  });
+});

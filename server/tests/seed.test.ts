@@ -59,9 +59,23 @@ describe('seed', () => {
     for (const employee of db.employees) {
       const department = db.departments.find((item) => item.id === employee.departmentId);
       expect(department?.positions).toContain(employee.position);
-      const rule = managerRule(employee, db.employees);
-      if (employee.status === 'active' && rule.kind === 'fixed') {
-        expect([employee.name, employee.managerId]).toEqual([employee.name, rule.managerId]);
+      if (employee.status === 'active') {
+        const rule = managerRule(employee, db.employees);
+        const manager = db.employees.find((item) => item.id === employee.managerId);
+        if (rule.kind === 'fixed') {
+          expect([employee.name, employee.managerId]).toEqual([employee.name, rule.managerId]);
+        } else if (rule.kind === 'choice') {
+          expect([employee.name, rule.managerIds]).toEqual([
+            employee.name,
+            expect.arrayContaining([employee.managerId]),
+          ]);
+        } else {
+          // Free: no manager, or anyone active.
+          expect([employee.name, employee.managerId === null || manager?.status === 'active']).toEqual([
+            employee.name,
+            true,
+          ]);
+        }
       }
     }
     for (const { positions } of db.departments) {
