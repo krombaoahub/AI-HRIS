@@ -34,8 +34,18 @@ export async function seedDatabase(store: DataStore, options: SeedOptions): Prom
     options.companyTimeZone,
     await hashPassword(DEMO_PASSWORD, options.scryptCost),
   );
-  await store.mutate((draft) => {
+  const replaced = await store.mutate((draft) => {
     refuseIfUsed(draft);
+    const versions = draft.employees.flatMap((item) => item.avatarVersion ?? []);
     Object.assign(draft, data);
+    return versions;
   });
+  for (const version of replaced) {
+    try {
+      await store.avatars.remove(version);
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      console.error(`Could not remove an old profile picture: ${reason}`);
+    }
+  }
 }

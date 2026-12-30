@@ -5,6 +5,7 @@ import {
   type AttendanceEntry,
   type Audience,
   type BasicEmployee,
+  type CurrentUser,
   type Employee,
   type FullEmployee,
   type Holiday,
@@ -40,6 +41,7 @@ export function toBasicEmployee(db: Readonly<Database>, employee: EmployeeRecord
     departmentName: departmentName(db, employee.departmentId),
     managerId: employee.managerId,
     managerName: employee.managerId === null ? null : employeeName(db, employee.managerId),
+    avatarVersion: employee.avatarVersion,
   };
 }
 
@@ -54,6 +56,20 @@ export function toFullEmployee(db: Readonly<Database>, employee: EmployeeRecord)
     phone: employee.phone,
     createdAt: employee.createdAt,
     updatedAt: employee.updatedAt,
+  };
+}
+
+export function toCurrentUser(
+  db: Readonly<Database>,
+  employee: EmployeeRecord,
+  companyTimeZone: string,
+  today: string,
+): CurrentUser {
+  return {
+    user: toFullEmployee(db, employee),
+    mustChangePassword: employee.mustChangePassword,
+    companyTimeZone,
+    today,
   };
 }
 

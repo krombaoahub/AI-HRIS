@@ -7,7 +7,7 @@ import { createSessionToken, hashSessionToken } from '../utils/sessionToken';
 import { requireViewer } from './access';
 import { recordAudit } from './auditTrail';
 import { timestamp, today, type AuthContext, type ServiceContext } from './context';
-import { toFullEmployee } from './mappers';
+import { toCurrentUser } from './mappers';
 
 export interface SessionState {
   auth: AuthContext;
@@ -165,12 +165,7 @@ export class AuthService {
   }
 
   private toCurrentUser(db: Readonly<Database>, employee: EmployeeRecord): CurrentUser {
-    return {
-      user: toFullEmployee(db, employee),
-      mustChangePassword: employee.mustChangePassword,
-      companyTimeZone: this.ctx.companyTimeZone,
-      today: today(this.ctx),
-    };
+    return toCurrentUser(db, employee, this.ctx.companyTimeZone, today(this.ctx));
   }
 
   private createDummyHash(): Promise<string> {

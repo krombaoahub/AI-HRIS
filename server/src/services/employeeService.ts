@@ -128,6 +128,7 @@ export class EmployeeService {
         passwordHash,
         mustChangePassword: true,
         status: 'active',
+        avatarVersion: null,
         createdAt: at,
         updatedAt: at,
       };

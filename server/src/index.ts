@@ -23,6 +23,7 @@ async function main(): Promise<void> {
   const store = await JsonFileDataStore.open(config.dataFile).catch((error: unknown) =>
     fail(`Could not open the data file ${config.dataFile}: ${reason(error)}`),
   );
+  await store.removeUnusedAvatars();
   const admin = config.bootstrapAdmin;
   const result = await bootstrapAdmin(store, {
     admin,
