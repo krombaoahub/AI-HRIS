@@ -1,0 +1,41 @@
+import { dateInTimeZone } from '@app/shared';
+import type { Database, DataStore } from '../repositories/dataStore';
+import { hashPassword } from '../utils/password';
+import { buildSeedDatabase } from './seedData';
+
+/** Public, for demo data only; seeding refuses to run in production. */
+export const DEMO_PASSWORD = 'DemoPass123!';
+
+interface SeedOptions {
+  companyTimeZone: string;
+  nodeEnv: string | undefined;
+  force: boolean;
+  now?: () => Date;
+  scryptCost?: number;
+}
+
+export async function seedDatabase(store: DataStore, options: SeedOptions): Promise<void> {
+  if (options.nodeEnv === 'production') {
+    throw new Error('Demo data cannot be seeded when NODE_ENV is production');
+  }
+  const refuseIfUsed = (db: Readonly<Database>): void => {
+    if (db.employees.length > 0 && !options.force) {
+      throw new Error(
+        'The data file already has employees. Run "npm run seed -- --force" to replace everything',
+      );
+    }
+  };
+  refuseIfUsed(store.read());
+
+  const now = (options.now ?? (() => new Date()))();
+  const data = buildSeedDatabase(
+    now,
+    dateInTimeZone(now, options.companyTimeZone),
+    options.companyTimeZone,
+    await hashPassword(DEMO_PASSWORD, options.scryptCost),
+  );
+  await store.mutate((draft) => {
+    refuseIfUsed(draft);
+    Object.assign(draft, data);
+  });
+}
