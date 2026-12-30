@@ -672,7 +672,7 @@ Every action in `AuditActionSchema` is written when it succeeds. A PATCH that ch
 | `/change-password` | "Change password" (not in nav) | signed in | shown instead of every page while `mustChangePassword` |
 | `/` | "Dashboard" | - | time card, balances, approvals, out today, holidays, announcements, headcount |
 | `/calendar` | "Calendar" | - | below |
-| `/leave` | "Leave" | - | tabs My requests, Approvals |
+| `/leave` | "Leave" | - | tabs My requests, Approvals, All requests |
 | `/attendance` | "Attendance" | - | time card, history, scope switch |
 | `/employees` | "Employees" | - | directory; management for hr, admin |
 | `/departments` | "Departments" | `departments.manage` | list and CRUD |
@@ -761,11 +761,25 @@ Labels in `labels.ts`: roles "Admin", "HR", "Manager", "Employee"; leave types "
 
 Half days add ` (morning)` or ` (afternoon)`, before ` (pending)`.
 
-**Leave.** `role="tab"`s "My requests" and, with `leave.decideTeam`, "Approvals"; arrow keys move between tabs; `?tab=approvals` selects the second.
+**Leave.** `role="tab"`s "My requests"; with `leave.decideTeam`, "Approvals" (`?tab=approvals`); with `leave.decideAll`, "All requests" (`?tab=all`). Arrow keys move between tabs. A tab the role lacks, or an unknown one, falls back to "My requests" and sends no request for the other.
 
 - Balances for the selected year ("Year" select), then the button "Request leave": dialog "Request leave" with "Type", "Start date", "End date", "Day part", "Reason" and "Submit request". It shows an estimate, "3 working days", from `countLeaveDays` and the year's holidays; the server's count is final.
 - Request rows show type, dates, days, status, reason, decision note, and "Cancel request" when `canCancel`, confirmed by "Cancel this request?" with buttons "Cancel request" and "Keep request". Empty: "You have no leave requests for this year."
 - Approvals: rows with "Approve" and "Reject", each opening a dialog ("Approve request", "Reject request") with "Note" and a button of the same name, "Approve" or "Reject". Empty: "No requests waiting for you."
+- All requests (hr, admin) lets them cancel other people's leave:
+
+| Element | Requirement |
+|---|---|
+| Filters | "Year" select as in My requests (default: this year), and a `NativeSelect` labelled "Status": "All" (default, value `""`), "Pending", "Approved", "Rejected", "Cancelled" |
+| Data | `GET /leave-requests?scope=company&year=<year>`, plus `&status=<status>` unless "All". Leave out the viewer's own requests, which are under My requests |
+| Rows | `LeaveRow` with the employee, in server order. Empty: "No leave requests match." |
+| Row button | only when `canCancel`: text "Cancel request", `aria-label` `Cancel request of <employee>, <type label>, <start date as shown in the row>` |
+| Confirmation | `alertdialog` "Cancel this request?", description `<employee>, <type label>, <dates as shown in the row>. Any days charged return to their balance.`, buttons "Cancel request" and "Keep request" |
+| Confirming | `POST /leave-requests/:id/cancel` with `{}`; then close, reload with the same filters, and show the status text "Leave request cancelled." |
+| `LEAVE_NOT_CANCELLABLE` | the message stays inside the dialog, and the list behind reloads |
+
+The adjustment form is on another page:
+
 - With `leave.adjustBalances`, the "Employee details" dialog has a form "Adjust balance": "Type", "Year", "Days", "Reason", "Save".
 
 **Attendance.** Below the time card, history with "From" and "To" (default: current month to today) and, with more than one scope, a "View" select ("My records", "My team", "Everyone"). Columns Date, Employee (not for own), Time in, Time out, Worked, Notes. Times are `HH:mm` in the company zone, with "(+1 day)" when out is on a later date. Stale entries show "Missing time out", corrected ones "Corrected by <name>: <reason>". With `attendance.correct`: "Add entry", and "Correct" per row except your own, with "Employee" (add only), "Date in", "Time in", "Date out", "Time out", "Reason", converted by `zonedDateTimeToIso`. Send only changed times. Empty: "No attendance records in this period."
@@ -783,6 +797,7 @@ Half days add ` (morning)` or ` (afternoon)`, before ` (pending)`.
 - [ ] Every command in 7.4 passes in both packages, and the smoke test in 7.5 passes
 - [ ] No request returns data the viewer's role may not see, checked on raw JSON (7.1)
 - [ ] Every permission in the matrix is enforced by the server for all four roles
+- [ ] hr and admin can cancel another person's pending or approved leave in the UI, after a confirmation; other roles are never offered it
 - [ ] Invalid payloads return 400 `VALIDATION_ERROR`; every error body matches `ApiErrorSchema`
 - [ ] Changes persist across a server restart and update the UI without a page reload
 - [ ] No `any`, `@ts-ignore` or `@ts-nocheck`; nothing from `shared/` is duplicated
@@ -833,6 +848,7 @@ One file per page plus `http.test.ts` (every row of the failure table, the empty
 - Navigation and page access for each of the four roles. A forbidden page sends no data request.
 - Calendar: scope options per role, item texts, pending and half-day marks, `absence` details show no type, requested range covers whole weeks, an outdated response is ignored.
 - Leave: field errors send nothing; approve and reject; reject needs a note; buttons follow `canDecide` and `canCancel`.
+- Leave, "All requests": the tab exists for hr and admin only; for manager and employee `?tab=all` shows My requests and sends no `scope=company` request. Filters request the right URL. The viewer's own requests are left out. Only rows with `canCancel` have the button. "Keep request" sends nothing; "Cancel request" sends one POST, reloads with the same filters and shows "Leave request cancelled."; a 409 stays inside the dialog.
 - Time card: each state, stale notice, 409 reloads.
 - Dialogs: name and description, Escape cancels, locked while pending, failure stays inside, focus returns. Opening one logs no `console.error` or `console.warn`.
 
@@ -847,7 +863,7 @@ One file per page plus `http.test.ts` (every row of the failure table, the empty
 
 ### 7.4 Verification commands
 
-Run in both `server/` and `client/`. All must exit with code 0. Both type-check `shared/src` as part of their program, so `shared/` needs no commands of its own.
+Run in both `server/` and `client/`, with `node -v` printing `v14.21.3` (section 8.3). All must exit with code 0, and both lockfiles must have `lockfileVersion` 1. Both type-check `shared/src` as part of their program, so `shared/` needs no commands of its own.
 
 ```
 npm ci
@@ -927,8 +943,8 @@ No `cookie-parser` or rate-limit package: parsing one cookie and counting failur
     "test": "vitest run --passWithNoTests"
   },
   "dependencies": {
-    "@radix-ui/react-alert-dialog": "1.2.8",
-    "@radix-ui/react-dialog": "1.3.8",
+    "@radix-ui/react-alert-dialog": "1.2.5",
+    "@radix-ui/react-dialog": "1.3.5",
     "@radix-ui/react-label": "2.1.23",
     "@radix-ui/react-slot": "1.5.6",
     "class-variance-authority": "0.7.1",
@@ -963,9 +979,13 @@ No `cookie-parser` or rate-limit package: parsing one cookie and counting failur
 
 ### 8.3 Checks when installing
 
-All versions except `react-router-dom` were verified against the npm registry for an earlier project on this machine. **`react-router-dom@6.30.3` has not been verified.** First run `npm view react-router-dom@6.30.3 version engines`. If it does not exist, use the newest 6.x that allows Node 14, and report it. Version 7 needs Node 20.
+**Check Node first.** `node -v` must print `v14.21.3` and `npm -v` `6.14.18` before you install, test or build. The shell on this machine sometimes starts with another version. In Git Bash, run `export PATH="/c/Users/Asus/.nvm/versions/node/v14.21.3/bin:$PATH"` and check again.
 
-Before changing any other pin, run the same command. Stay **in the same major** (same minor for Vitest), confirm that the version allows Node 14.21.3, and report the change. `zod`, `typescript`, `vite` and `vitest` must be identical in both packages.
+**Lockfiles must be written by npm 6**, so `package-lock.json` in both packages has `"lockfileVersion": 1`. A client lockfile written by a newer npm made `npm ci` fail. If the version is 2 or 3, delete `node_modules` and `package-lock.json`, run `npm install` with npm 6, and commit the result only after `npm ci` passes.
+
+**Radix dialogs are held back:** `@radix-ui/react-dialog` stays at 1.3.5 and `@radix-ui/react-alert-dialog` at 1.2.5. Versions 1.3.8 and 1.2.8 pull in a dependency that uses `??=`, which Node 14 cannot parse, so the tests crash. `react-router-dom` stays on 6.x; version 7 needs Node 20.
+
+Before changing a pin, run `npm view <pkg>@<version> version engines`. Stay **in the same major** (same minor for Vitest), confirm that the version allows Node 14.21.3, and report the change. `zod`, `typescript`, `vite` and `vitest` must be identical in both packages.
 
 **Vite must be a direct dev dependency of `server/` too.** Vitest 0.34 accepts Vite 3, 4 or 5, so without the pin npm would install Vite 5, which does not run on Node 14. After installing, `npm ls vite` must show only 4.x in both packages. If a nested 5.x appears, delete `node_modules` and the lockfile, run `npm install --save-dev --save-exact vite@4.5.14` first, then `npm install`.
 
