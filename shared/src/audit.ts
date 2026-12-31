@@ -26,6 +26,7 @@ export const AuditActionSchema = z.enum([
   'announcement.created',
   'announcement.updated',
   'announcement.deleted',
+  'settings.updated',
 ]);
 export type AuditAction = z.infer<typeof AuditActionSchema>;
 
@@ -36,7 +37,7 @@ export const AuditEntrySchema = z
     actorId: IdSchema,
     actorName: z.string(),
     action: AuditActionSchema,
-    /** Id of the affected record. */
+    /** Id of the affected record. For `settings.updated`, which has none, the actor. */
     targetId: IdSchema,
     /** Readable text. Never contains passwords, tokens, leave reasons or decision notes. */
     summary: z.string(),
