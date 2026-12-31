@@ -3,8 +3,10 @@ import {
   CreateAttendanceEntrySchema,
   type AttendanceEntry,
 } from '@app/shared';
+import { useState } from 'react';
 import { correctAttendanceEntry, createAttendanceEntry } from '@/api/attendance';
 import { listEmployees } from '@/api/employees';
+import { ApiRequestError } from '@/api/http';
 import { useCurrentUser } from '@/auth/useAuth';
 import { AppDialog } from '@/components/AppDialog';
 import { Field } from '@/components/Field';
@@ -16,7 +18,12 @@ import type { DialogActions } from '@/hooks/useDialogs';
 import { useForm } from '@/hooks/useForm';
 import { useResource } from '@/hooks/useResource';
 import { useSubmit } from '@/hooks/useSubmit';
-import { entryTimes, entryValues } from '@/lib/attendanceForm';
+import {
+  entryTimeErrors,
+  entryTimes,
+  entryValues,
+  suggestedDateOut,
+} from '@/lib/attendanceForm';
 
 const TIME_FIELDS = [
   ['dateIn', 'Date in', 'date'],
@@ -68,11 +75,31 @@ export function EntryDialog({
   const initial = entryValues(entry, companyTimeZone);
   const { values, errors, set, setErrors, validate } = useForm(initial);
   const { pending, error, run } = useSubmit();
+  // "Date out" follows the other fields until someone chooses it.
+  const [followDateOut, setFollowDateOut] = useState(initial.dateOut === '');
 
-  function send(change: () => Promise<unknown>, message: string) {
+  function change(name: (typeof TIME_FIELDS)[number][0], value: string) {
+    set(name, value);
+    if (name === 'dateOut') setFollowDateOut(value === '');
+    else if (followDateOut) set('dateOut', suggestedDateOut({ ...values, [name]: value }));
+  }
+
+  function send(request: () => Promise<unknown>, message: string) {
     void run(
       async () => {
-        await change();
+        try {
+          await request();
+        } catch (reason) {
+          const refused =
+            reason instanceof ApiRequestError && reason.code === 'ATTENDANCE_TIME_INVALID';
+          if (!refused) throw reason;
+          // The other two rules were checked before sending.
+          setErrors({
+            [values.timeOut ? 'dateOut' : 'dateIn']:
+              'This is in the future. Check the date and the time',
+          });
+          return;
+        }
         await done(message);
       },
       { onNotFound: notFound },
@@ -85,18 +112,21 @@ export function EntryDialog({
       companyTimeZone,
       entry ? initial : undefined,
     );
+    const incomplete = Object.keys(missing).length > 0;
+    const problems = incomplete ? missing : entryTimeErrors(times, values, entry);
+    const valid = Object.keys(problems).length === 0;
     const { employeeId, reason } = values;
     if (entry) {
       const body = validate(CorrectAttendanceEntrySchema, { ...times, reason });
-      setErrors((previous) => ({ ...previous, ...missing }));
-      if (body && Object.keys(missing).length === 0) {
+      setErrors((previous) => ({ ...previous, ...problems }));
+      if (body && valid) {
         send(() => correctAttendanceEntry(entry.id, body), 'Entry corrected.');
       }
     } else {
       const body = validate(CreateAttendanceEntrySchema, { employeeId, ...times, reason });
       // The field messages for dates and times are clearer than the schema's.
-      setErrors(({ timeIn: _in, timeOut: _out, ...rest }) => ({ ...rest, ...missing }));
-      if (body) send(() => createAttendanceEntry(body), 'Entry added.');
+      setErrors(({ timeIn: _in, timeOut: _out, ...rest }) => ({ ...rest, ...problems }));
+      if (body && valid) send(() => createAttendanceEntry(body), 'Entry added.');
     }
   }
 
@@ -128,7 +158,7 @@ export function EntryDialog({
                   {...props}
                   type={type}
                   value={values[name]}
-                  onChange={(e) => set(name, e.target.value)}
+                  onChange={(e) => change(name, e.target.value)}
                 />
               )}
             </Field>

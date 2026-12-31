@@ -1,6 +1,8 @@
 import {
+  addDays,
   dateInTimeZone,
   isRealDate,
+  MAX_ENTRY_HOURS,
   timeInTimeZone,
   zonedDateTimeToIso,
   type AttendanceEntry,
@@ -55,4 +57,37 @@ export function entryTimes(values: EntryValues, timeZone: string, initial?: Entr
   });
 
   return { times, errors };
+}
+
+/** The first date on which the time out follows the time in: overnight, the next day. */
+export function suggestedDateOut({ dateIn, timeIn, timeOut }: EntryValues): string {
+  if (!isRealDate(dateIn) || !isTime(timeIn) || !isTime(timeOut)) return '';
+  return timeOut > timeIn ? dateIn : addDays(dateIn, 1);
+}
+
+/**
+ * Says which rule the changed times break. An unchanged end is taken from `entry`.
+ * Whether a time is in the future is left to the server, whose clock decides.
+ */
+export function entryTimeErrors(
+  times: { timeIn?: string; timeOut?: string },
+  values: EntryValues,
+  entry: AttendanceEntry | null,
+): Partial<Record<string, string>> {
+  const timeIn = times.timeIn ?? entry?.timeIn;
+  const timeOut = times.timeOut ?? entry?.timeOut;
+  const changed = times.timeIn !== undefined || times.timeOut !== undefined;
+  if (!changed || !timeIn || !timeOut) return {};
+  const length = Date.parse(timeOut) - Date.parse(timeIn);
+  if (length <= 0) {
+    return values.dateIn === values.dateOut
+      ? { timeOut: 'Time out must be after time in. For a night shift, choose the next day' }
+      : { dateOut: 'Date out is before date in' };
+  }
+  if (length > MAX_ENTRY_HOURS * 3_600_000) {
+    return {
+      dateOut: `Time out is more than ${MAX_ENTRY_HOURS} hours after time in. Check the date`,
+    };
+  }
+  return {};
 }
