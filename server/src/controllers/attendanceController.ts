@@ -2,8 +2,8 @@ import {
   AttendanceListQuerySchema,
   CorrectAttendanceEntrySchema,
   CreateAttendanceEntrySchema,
-  EmptyObjectSchema,
   IdParamsSchema,
+  TimeClockSchema,
 } from '@app/shared';
 import { authOf } from '../middleware/requireAuth';
 import type { AttendanceService } from '../services/attendanceService';
@@ -17,13 +17,13 @@ export function createAttendanceController(service: AttendanceService) {
     }),
 
     timeIn: asyncHandler(async (req, res) => {
-      parseRequest(EmptyObjectSchema, req.body, 'body');
-      res.json({ data: await service.timeIn(authOf(req)) });
+      const dto = parseRequest(TimeClockSchema, req.body, 'body');
+      res.json({ data: await service.timeIn(authOf(req), dto) });
     }),
 
     timeOut: asyncHandler(async (req, res) => {
-      parseRequest(EmptyObjectSchema, req.body, 'body');
-      res.json({ data: await service.timeOut(authOf(req)) });
+      const dto = parseRequest(TimeClockSchema, req.body, 'body');
+      res.json({ data: await service.timeOut(authOf(req), dto) });
     }),
 
     list: asyncHandler((req, res) => {

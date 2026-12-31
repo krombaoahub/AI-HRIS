@@ -10,6 +10,7 @@ import {
   type FullEmployee,
   type Holiday,
   type LeaveRequest,
+  type WorkLocation,
 } from '@app/shared';
 import type {
   AnnouncementRecord,
@@ -18,6 +19,7 @@ import type {
   EmployeeRecord,
   HolidayRecord,
   LeaveRequestRecord,
+  WorkLocationRecord,
 } from '../repositories/dataStore';
 import { canDecideLeave, canManageAnnouncement, canSeeFull, isCancellableBy } from './access';
 
@@ -149,6 +151,16 @@ export function toAttendanceEntry(
 
 export function toHoliday(holiday: HolidayRecord): Holiday {
   return { id: holiday.id, date: holiday.date, name: holiday.name };
+}
+
+export function toWorkLocation(location: WorkLocationRecord): WorkLocation {
+  return {
+    id: location.id,
+    name: location.name,
+    latitude: location.latitude,
+    longitude: location.longitude,
+    radiusMeters: location.radiusMeters,
+  };
 }
 
 function copyAudience(audience: Audience): Audience {

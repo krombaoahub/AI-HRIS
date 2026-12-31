@@ -8,6 +8,7 @@ import { createEmployeeController } from './controllers/employeeController';
 import { createHolidayController } from './controllers/holidayController';
 import { createLeaveController } from './controllers/leaveController';
 import { createOverviewController } from './controllers/overviewController';
+import { createWorkLocationController } from './controllers/workLocationController';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler';
 import { createRequestLogger } from './middleware/requestLogger';
 import { createRequireAuth } from './middleware/requireAuth';
@@ -22,6 +23,7 @@ import { createGuards } from './routes/guards';
 import { holidayRoutes } from './routes/holidayRoutes';
 import { leaveRoutes } from './routes/leaveRoutes';
 import { overviewRoutes } from './routes/overviewRoutes';
+import { workLocationRoutes } from './routes/workLocationRoutes';
 import { AnnouncementService } from './services/announcementService';
 import { AttendanceService } from './services/attendanceService';
 import { AuditService } from './services/auditService';
@@ -34,6 +36,7 @@ import { DepartmentService } from './services/departmentService';
 import { EmployeeService } from './services/employeeService';
 import { HolidayService } from './services/holidayService';
 import { LeaveService } from './services/leaveService';
+import { WorkLocationService } from './services/workLocationService';
 import { LoginThrottle } from './utils/loginThrottle';
 import { DEFAULT_SCRYPT_COST } from './utils/password';
 
@@ -88,6 +91,7 @@ export function createApp(deps: AppDependencies): express.Express {
     leaveRoutes(createLeaveController(new LeaveService(ctx)), guards),
     attendanceRoutes(createAttendanceController(new AttendanceService(ctx)), guards),
     holidayRoutes(createHolidayController(new HolidayService(ctx)), guards),
+    workLocationRoutes(createWorkLocationController(new WorkLocationService(ctx)), guards),
     announcementRoutes(createAnnouncementController(new AnnouncementService(ctx)), guards),
     overviewRoutes(
       createOverviewController(

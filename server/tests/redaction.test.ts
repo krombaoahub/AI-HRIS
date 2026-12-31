@@ -490,3 +490,65 @@ describe('announcement and dashboard redaction', () => {
     },
   );
 });
+
+describe('work location redaction', () => {
+  const office = {
+    name: 'SECRET-SITE',
+    latitude: 14.987654,
+    longitude: 121.123456,
+    radiusMeters: 4321,
+  };
+  const SECRETS = /SECRET-SITE|14\.987654|121\.123456|4321/;
+
+  it.each(['employee', 'manager'] as Who[])('shows %s no work location', async (who) => {
+    expect((await world.call('hr', 'post', '/work-locations', office)).status).toBe(201);
+    const far = { latitude: 0, longitude: 0, accuracyMeters: 10 };
+    const replies = [
+      await world.call(who, 'get', '/attendance/today'),
+      await world.call(who, 'get', '/dashboard'),
+      await world.call(who, 'post', '/attendance/time-in'),
+      await world.call(who, 'post', '/attendance/time-in', {
+        position: { ...far, accuracyMeters: 500 },
+      }),
+      await world.call(who, 'post', '/attendance/time-in', { position: far }),
+    ];
+    expect(replies.map((reply) => reply.body.code)).toEqual([
+      undefined,
+      undefined,
+      'LOCATION_REQUIRED',
+      'LOCATION_INACCURATE',
+      'OUTSIDE_WORK_LOCATION',
+    ]);
+    for (const reply of replies) expect(reply.text).not.toMatch(SECRETS);
+  });
+
+  it('keeps no position of a time in', async () => {
+    const lines: string[] = [];
+    world = await createWorld({ logRequest: (line) => lines.push(line) });
+    await world.call('hr', 'post', '/work-locations', office);
+    const accepted = {
+      latitude: 14.987777,
+      longitude: 121.123999,
+      accuracyMeters: 17.171717,
+    };
+    const refused = { latitude: -33.765432, longitude: 66.654321, accuracyMeters: 23.232323 };
+    const replies = [
+      await world.call('employee', 'post', '/attendance/time-in', { position: refused }),
+      await world.call('employee', 'post', '/attendance/time-in', { position: accepted }),
+      await world.call('employee', 'get', '/attendance/today'),
+      await world.call('employee', 'get', '/dashboard'),
+      await world.call('admin', 'get', '/audit-log'),
+      await world.call('hr', 'get', '/attendance?scope=company&from=2026-12-01&to=2026-12-31'),
+    ];
+    expect(replies.map((reply) => reply.status)).toEqual([409, 200, 200, 200, 200, 200]);
+    const everything = [
+      JSON.stringify(world.store.read()),
+      ...replies.map((reply) => reply.text),
+      ...lines,
+    ].join('\n');
+    expect(lines).toHaveLength(7);
+    for (const value of [...Object.values(accepted), ...Object.values(refused)]) {
+      expect(everything).not.toContain(String(value));
+    }
+  });
+});

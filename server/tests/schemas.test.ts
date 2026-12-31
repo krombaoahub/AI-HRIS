@@ -5,13 +5,18 @@ import {
   canManageRole,
   countLeaveDays,
   dateInTimeZone,
+  distanceMeters,
+  GeoPositionSchema,
+  isInsideWorkLocation,
   IsoDateSchema,
   leaveConflicts,
   managerRule,
   PositionsSchema,
   recordScopesFor,
+  TimeClockSchema,
   timeInTimeZone,
   UsernameSchema,
+  WorkLocationInputSchema,
   zonedDateTimeToIso,
   type ManagerCandidate,
 } from '@app/shared';
@@ -136,5 +141,80 @@ describe('managerRule', () => {
     for (const role of ['manager', 'hr', 'admin'] as const) {
       expect(managerRule({ ...employee, role }, people)).toEqual(free);
     }
+  });
+});
+
+describe('work location schemas', () => {
+  const valid = { name: 'Head office', latitude: 14.5547, longitude: 121.0244, radiusMeters: 150 };
+  const messages = (values: object): string[] => {
+    const result = WorkLocationInputSchema.safeParse({ ...valid, ...values });
+    return result.success ? [] : result.error.issues.map((issue) => issue.message);
+  };
+
+  it('accept the limits and refuse what is past them', () => {
+    for (const values of [
+      { latitude: -90 },
+      { latitude: 90 },
+      { longitude: -180 },
+      { longitude: 180 },
+      { radiusMeters: 50 },
+      { radiusMeters: 5000 },
+    ]) {
+      expect(messages(values)).toEqual([]);
+    }
+    const latitude = ['Latitude must be between -90 and 90'];
+    const longitude = ['Longitude must be between -180 and 180'];
+    const radius = ['Radius must be between 50 and 5000 meters'];
+    expect(messages({ latitude: -90.001 })).toEqual(latitude);
+    expect(messages({ latitude: 90.001 })).toEqual(latitude);
+    expect(messages({ longitude: -180.001 })).toEqual(longitude);
+    expect(messages({ longitude: 180.001 })).toEqual(longitude);
+    expect(messages({ radiusMeters: 49 })).toEqual(radius);
+    expect(messages({ radiusMeters: 5001 })).toEqual(radius);
+    expect(messages({ radiusMeters: 100.5 })).toEqual(['Radius must be a whole number of meters']);
+    expect(messages({ latitude: undefined })).toEqual(['Latitude is required']);
+    expect(messages({ longitude: '121' })).toEqual(['Longitude must be a number']);
+    expect(messages({ name: '  ' })).toHaveLength(1);
+  });
+
+  it('require a whole position when one is sent', () => {
+    const position = { latitude: 0, longitude: 0, accuracyMeters: 0 };
+    expect(TimeClockSchema.parse({})).toEqual({});
+    expect(TimeClockSchema.parse({ position })).toEqual({ position });
+    expect(TimeClockSchema.safeParse({ position, extra: 1 }).success).toBe(false);
+    for (const bad of [
+      { ...position, extra: 1 },
+      { latitude: 0, longitude: 0 },
+      { ...position, accuracyMeters: -1 },
+      { ...position, accuracyMeters: Infinity },
+    ]) {
+      expect(GeoPositionSchema.safeParse(bad).success).toBe(false);
+    }
+  });
+});
+
+describe('distances', () => {
+  const origin = { latitude: 0, longitude: 0 };
+
+  it('are great-circle distances', () => {
+    expect(distanceMeters(origin, origin)).toBe(0);
+    expect(distanceMeters(origin, { latitude: 1, longitude: 0 })).toBeCloseTo(111195, -1);
+    expect(
+      distanceMeters({ latitude: 0, longitude: 179.5 }, { latitude: 0, longitude: -179.5 }),
+    ).toBeCloseTo(111195, -1);
+    expect(distanceMeters(origin, { latitude: 0, longitude: 180 })).toBeCloseTo(20015087, -1);
+    expect(
+      distanceMeters({ latitude: 45, longitude: 30 }, { latitude: -45, longitude: -150 }),
+    ).toBeCloseTo(20015087, -1);
+  });
+
+  it('decide whether a position is inside an area', () => {
+    const area = { ...origin, radiusMeters: 100 };
+    const other = { latitude: 10, longitude: 10, radiusMeters: 100 };
+    // 0.0009 degrees of latitude is about 100.08 m, 0.00089 about 98.96 m.
+    expect(isInsideWorkLocation({ latitude: 0.00089, longitude: 0 }, [area])).toBe(true);
+    expect(isInsideWorkLocation({ latitude: 0.0009, longitude: 0 }, [area])).toBe(false);
+    expect(isInsideWorkLocation({ latitude: 10, longitude: 10 }, [area, other])).toBe(true);
+    expect(isInsideWorkLocation(origin, [])).toBe(false);
   });
 });
