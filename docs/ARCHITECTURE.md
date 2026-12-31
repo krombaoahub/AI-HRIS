@@ -4,7 +4,7 @@
 > **Rules:** `@backend` and `@frontend` must match these exact endpoints, Zod schemas, and JSON shapes.
 > If this document and `shared/` disagree on a schema, `shared/` wins.
 
-**Feature:** a Human Resource Information System (HRIS) with four roles (admin, HR, manager, employee): sign-in, employee directory, own profile picture, departments, leave with approvals and balances, a role-aware calendar, announcements, holidays, time in / time out limited to work locations, dashboard, audit log.
+**Feature:** a Human Resource Information System (HRIS) with four roles (admin, HR, manager, employee): sign-in, employee directory, own profile picture, departments, leave with approvals and balances, a role-aware calendar, announcements, holidays, time in / time out limited to work locations, dashboard, audit log, company time zone setting.
 
 **Out of scope:** maps and address search, work locations per person or department, proof of where somebody is (section 3, "Work locations"), payroll, recruitment, file uploads other than your own profile picture (so no documents, and no changing another person's picture), email, self-service password recovery, leave carry-over and proration, CORS, and serving the client from Express.
 
@@ -31,7 +31,7 @@ The machine has **Node 14.21.3 and npm 6.14.18**, and neither will be upgraded.
 
 - A **date** is a `YYYY-MM-DD` string with no zone. Compare with `<` and `>`. Never pass one through a local-time `Date`.
 - A **timestamp** is ISO 8601 UTC with milliseconds.
-- **Today** always means `dateInTimeZone(now, companyTimeZone)`. The company zone is server configuration; the client gets it from `CurrentUser`.
+- **Today** always means `dateInTimeZone(now, companyTimeZone)`. The company zone is the admin's setting, or else the server default (section 3, "Company time zone"). It can change while the server runs. The client gets it from `CurrentUser`.
 - Use the helpers in `shared/src/dates.ts` on both sides. The client never uses the browser's own zone.
 
 ### Standard error response
@@ -107,6 +107,7 @@ hris/
     index.ts                   re-exports everything below
     errors.ts  common.ts  dates.ts  permissions.ts  auth.ts  avatar.ts  employees.ts  departments.ts
     leave.ts  attendance.ts  holidays.ts  announcements.ts  calendar.ts  dashboard.ts  audit.ts
+    settings.ts
     workLocations.ts
   server/
     package.json  package-lock.json  .npmrc  .gitignore
@@ -119,6 +120,7 @@ hris/
       config.ts                environment parsing
       routes/  controllers/  services/     one file per resource
       services/access.ts       viewer rules: who sees what (section 3)
+      services/context.ts      service context, companyTimeZone() and today() (section 3)
       repositories/dataStore.ts            DataStore interface, Database types and schema
       repositories/memoryDataStore.ts  repositories/jsonFileDataStore.ts
       repositories/avatarStore.ts          AvatarStore interface, in-memory and file versions
@@ -135,6 +137,7 @@ hris/
       main.tsx  App.tsx  styles.css  labels.ts
       lib/utils.ts             cn()
       lib/avatarImage.ts       crops and resizes a chosen picture; the only file that uses a canvas
+      lib/timeZones.ts         time zone list of the browser and its groups
       lib/geolocation.ts       asks the browser for the position; the only file that uses navigator.geolocation
       api/http.ts              request wrapper, ApiRequestError
       api/*.ts                 one file per resource, one function per endpoint
@@ -186,7 +189,7 @@ interface AvatarStore {
 // app.ts: does not listen
 interface AppDependencies {
   store: DataStore;
-  companyTimeZone: string;
+  defaultTimeZone: string;              // used while the admin has set none (section 3)
   now?: () => Date;                     // default: () => new Date()
   scryptCost?: number;                  // default 32768; tests pass 1024
   sessionTtlMs?: number;                // default 12 hours
@@ -250,6 +253,7 @@ All ids are UUID v4, set by the server. Text limits are in the shared input sche
 | `workLocations` | `id, name` (unique, ignoring case)`, latitude, longitude, radiusMeters` |
 | `announcements` | `id, title, body, audience, startDate?, endDate?, authorId, createdAt, updatedAt` |
 | `auditLog` | `id, at, actorId, actorName, action, targetId, summary` |
+| `settings` (one object, not a list) | `companyTimeZone?` |
 
 `?` marks a nullable field; it is stored as `null`, never left out. An employee is also the login account. Employees are never deleted, only deactivated, so references by id stay valid. `employees.position` is the text itself, not a reference; "Department positions" below ties it to the department.
 
@@ -273,6 +277,7 @@ Defined once in `shared/src/permissions.ts`. The server enforces it; the client 
 | `departments.manage` (names and positions), `holidays.manage` | | | yes | yes |
 | `locations.manage`: see and change work locations | | | yes | yes |
 | `audit.view` | | | | yes |
+| `settings.manage`: read and change the company time zone setting | | | | yes |
 | Calendar scopes (`calendarScopesFor`) | mine, team | mine, team | all | all |
 | Leave and attendance scopes (`recordScopesFor`) | mine | mine, team | all | all |
 
@@ -379,7 +384,7 @@ A conflicting value is refused rather than overridden, so that the user never se
 ### Attendance rules
 
 - Time in and time out use the server's clock only; neither accepts a time.
-- `workDate` is the company-zone date of `timeIn`. A shift past midnight stays one entry on the day it began.
+- `workDate` is the company-zone date of `timeIn` when the time in is recorded or corrected; a later change of the zone leaves it alone. A shift past midnight stays one entry on the day it began.
 - Several entries per day are allowed. An entry open for more than `STALE_AFTER_HOURS` is **stale**.
 
 | Situation | Time in | Time out |
@@ -413,6 +418,42 @@ A work location is a circle: a point and a radius of `MIN_LOCATION_RADIUS_METERS
 
 **Limits.** The position comes from the browser and can be faked, with developer tools or an app that simulates a location, so the check deters rather than proves. Someone who sends made-up positions can also find out roughly where an area is. Browsers give a position only over HTTPS or on `localhost` (section 10), and computers without GPS or Wi-Fi are often too inaccurate.
 
+### Company time zone
+
+The effective zone is the first of these: the stored `settings.companyTimeZone`, `COMPANY_TIMEZONE`, the server's own zone. The last two make up the **server default**, computed once by `config.ts`. The admin's choice therefore wins over the environment variable.
+
+One helper in `services/context.ts` computes it, and nothing else reads `settings.companyTimeZone` except the settings service and the warning at start:
+
+```ts
+function companyTimeZone(db: Readonly<Database>, defaultTimeZone: string): string;
+function today(ctx: ServiceContext, db: Readonly<Database>): string;   // now takes the database
+```
+
+- **Never keep the result.** Compute it per request from `store.read()`, and inside `mutate` from the draft, so that a change applies at once without a restart.
+- `companyTimeZone` is renamed to `defaultTimeZone` in `Config`, `AppDependencies`, `ServiceContext` and the options of `bootstrapAdmin` and `seedDatabase`, so that the compiler finds every old use:
+
+| Place | Change |
+|---|---|
+| `attendanceService.ts`: today, time in, time out, create, correct | effective zone; the `workDate` of a time in and the returned `AttendanceToday` use the same one |
+| `dashboardService.ts` | `today(ctx, db)` and the effective zone for `attendance` |
+| `leaveService.ts`: list, get, file, decide, cancel, balances | `today(ctx, db)`: the filing limits, `canCancel`, cancelling, and the default year |
+| `authService.ts` (login, `/auth/me`, profile), `avatarService.ts` (upload, remove) | `companyTimeZone` and `today` of `CurrentUser` |
+| `bootstrapService.ts` | `hireDate`, from the draft |
+| `seedService.ts` | only the rename: the seed replaces the settings too, with `null`, so its dates use the default |
+| `index.ts`, `app.ts` | pass `defaultTimeZone` |
+
+The calendar endpoint does not use today. The client's calendar takes it from `CurrentUser`.
+
+**An unknown stored zone**, from a file that was edited by hand or moved to a machine with older zone data, is not an invalid file. If `isValidTimeZone` refuses the name, the helper returns the server default, and the stored value stays until an admin changes it. `index.ts` warns once at start, before the bootstrap: `Warning: this server does not know the company time zone "<name>" set in Settings. Using <default> instead.` A refused file would lock out the only people who can correct the setting. A value that is neither a string nor `null` is an invalid file, as usual.
+
+**What a change does:**
+
+- Timestamps are UTC and stay as they are; every screen shows them in the new zone. Leave, holiday and announcement dates have no zone and stay as well.
+- Today can move by a day, and with it the filing and cancelling limits, the current year, the dashboard and the highlighted calendar day.
+- The stored `workDate` of existing attendance entries stays, so it can differ from the date of `timeIn` in the new zone. An entry counts for "today" when its stored `workDate` equals the new today: an entry from just before the change can be missing from today's list and total, or one of the day before can appear there. The history still lists every entry under its `workDate`. If that is later than the new today, it is beyond the default "To" until that day comes.
+- An open entry stays open and can be timed out, because neither `working` nor stale depends on a date. It keeps its `workDate`.
+- Correcting the time in recomputes `workDate` in the new zone, as always. Correcting only the time out does not.
+
 ### Calendar rules
 
 First select people by scope, then redact each request for the viewer. The same rules feed `outToday` on the dashboard.
@@ -445,7 +486,7 @@ First select people by scope, then redact each request for the viewer. The same 
 Profile pictures are the one exception; they are separate files, described below.
 
 ```json
-{ "version": 5, "employees": [], "sessions": [], "departments": [], "leaveRequests": [], "leaveAdjustments": [], "attendance": [], "holidays": [], "workLocations": [], "announcements": [], "auditLog": [] }
+{ "version": 6, "settings": { "companyTimeZone": null }, "employees": [], "sessions": [], "departments": [], "leaveRequests": [], "leaveAdjustments": [], "attendance": [], "holidays": [], "workLocations": [], "announcements": [], "auditLog": [] }
 ```
 
 `JsonFileDataStore` is used by the running server, `MemoryDataStore` by API tests. Both serialize `mutate`.
@@ -459,17 +500,18 @@ Profile pictures are the one exception; they are separate files, described below
 - A service that finds nothing to change should not call `mutate`.
 - The audit log keeps the newest 10,000 entries. Only one server process may use a data file.
 
-**Upgrade from older versions.** Version 2 added `username` to `employees`, validated with `UsernameSchema`. Version 3 added `avatarVersion`, validated with `IdSchema.nullable()`. Version 4 added `positions` to `departments`, validated as an array of strings. Version 5 adds the collection `workLocations`, whose numbers are validated with `LatitudeSchema`, `LongitudeSchema` and `LocationRadiusSchema`. In `open`, after parsing the JSON:
+**Upgrade from older versions.** Version 2 added `username` to `employees`, validated with `UsernameSchema`. Version 3 added `avatarVersion`, validated with `IdSchema.nullable()`. Version 4 adds `positions` to `departments`, validated as an array of strings. Version 5 adds `settings`, validated as a strict object with `companyTimeZone: z.string().nullable()`; the name itself is not checked ("Company time zone" above). Version 6 adds the collection `workLocations`, whose numbers are validated with `LatitudeSchema`, `LongitudeSchema` and `LocationRadiusSchema`. In `open`, after parsing the JSON:
 
 | `version` | Validate with | Then |
 |---|---|---|
 | 1 | the version 2 schema with `version: 1` and employees without `username` | add the usernames, set `version` to 2 and continue as version 2 |
 | 2 | the version 3 schema with `version: 2` and employees without `avatarVersion` | add `avatarVersion: null` to every employee, set `version` to 3 and continue as version 3 |
 | 3 | the version 4 schema with `version: 3` and departments without `positions` | add the positions and apply the automatic manager, as below; set `version` to 4 and continue as version 4 |
-| 4 | the current schema with `version: 4` and without `workLocations` | add `workLocations: []`, set `version` to 5 and validate with the current schema |
-| anything else | the current schema, which accepts only `version` 5 | |
+| 4 | the version 5 schema with `version: 4` and without `settings` | add `settings: { companyTimeZone: null }`, set `version` to 5 and continue as version 5 |
+| 5 | the current schema with `version: 5` and without `workLocations` | add `workLocations: []`, set `version` to 6 and validate with the current schema |
+| anything else | the current schema, which accepts only `version` 6 | |
 
-Everything else in the file is kept as it is. A failure in any case is an invalid file, as above. `open` itself never writes: the upgraded data is saved by the first change, such as the first login. Until then every start derives the same data from the same file. A server older than this version refuses a version 5 file.
+Everything else in the file is kept as it is. A failure in any case is an invalid file, as above. `open` itself never writes: the upgraded data is saved by the first change, such as the first login. Until then every start derives the same data from the same file. A server older than this version refuses a version 6 file.
 
 For version 1, derive the usernames in the order of the `employees` array, inactive ones included:
 
@@ -536,6 +578,7 @@ The code is in `shared/src/`. Types are inferred from the schemas and share thei
 | `calendar.ts` | `CalendarSchema`, `CalendarItemSchema` (union on `kind`) and its four members, `CalendarQuerySchema` | |
 | `dashboard.ts` | `DashboardSchema`, `OutTodaySchema`, `HeadcountSchema` | |
 | `audit.ts` | `AuditEntrySchema`, `AuditPageSchema`, `AuditListQuerySchema`, `AuditActionSchema` | `AUDIT_PAGE_SIZE` |
+| `settings.ts` | `SettingsSchema`, `UpdateSettingsSchema`, `TimeZoneSchema` | `TIME_ZONE_MAX_LENGTH` |
 
 ```ts
 interface ManagerCandidate { id: string; role: Role; status: EmployeeStatus; departmentId: string | null }
@@ -950,7 +993,7 @@ GET `/audit-log` (permission `audit.view`, query `AuditListQuerySchema`) returns
 }
 ```
 
-Every action in `AuditActionSchema` is written when it succeeds. A PATCH that changes the role writes `employee.role_changed` in addition to `employee.updated` (the latter only if other fields changed). `employee.updated` names the changed fields, such as `username`, not their values. Profile pictures use `employee.updated` too, like the phone number: `Updated Elena Garcia: profile picture` for a new one and `Updated Elena Garcia: profile picture removed`, with the person as actor and target. The entry contains neither image data nor the version. For the person themselves, deactivating writes only `employee.deactivated`, whose summary gives the number of requests it cancelled, and reactivating only `employee.reactivated`. For `auth.*` the target is the actor. The target of `leave.balance_adjusted` is the employee; otherwise it is the changed record. Only successful sign-ins are recorded, without saying whether the email or the username was used.
+Every action in `AuditActionSchema` is written when it succeeds. A PATCH that changes the role writes `employee.role_changed` in addition to `employee.updated` (the latter only if other fields changed). `employee.updated` names the changed fields, such as `username`, not their values. Profile pictures use `employee.updated` too, like the phone number: `Updated Elena Garcia: profile picture` for a new one and `Updated Elena Garcia: profile picture removed`, with the person as actor and target. The entry contains neither image data nor the version. For the person themselves, deactivating writes only `employee.deactivated`, whose summary gives the number of requests it cancelled, and reactivating only `employee.reactivated`. For `auth.*` and `settings.updated` the target is the actor. The target of `leave.balance_adjusted` is the employee; otherwise it is the changed record. Only successful sign-ins are recorded, without saying whether the email or the username was used.
 
 **Automatic managers.** If the server sets the manager of the person being edited, `managerId` is among the changed fields of their `employee.updated`. Everyone else who is pointed to a new manager gets an entry of their own after those of the change, in the order of the `employees` array: action `employee.updated`, the same actor and time, target that person, summary `Updated Sam Ortiz: managerId (follows the department)`.
 
@@ -966,6 +1009,44 @@ Every action in `AuditActionSchema` is written when it succeeds. A PATCH that ch
 The lists are sorted ignoring case. A changed spelling appears as one added and one removed.
 
 **Work locations.** `workLocation.created`: `Added work location Head office`. `workLocation.updated`: the new name and the changed fields in the order of the schema, without their values: `Updated work location Head office: name, radiusMeters`. `workLocation.deleted`: `Deleted work location Head office`. Time in and time out write no audit entry, whether accepted or refused.
+
+**Settings.** Action `settings.updated`:
+
+| New value | Summary |
+|---|---|
+| a zone | `Changed the company time zone to Asia/Manila` |
+| `null` | `Changed the company time zone to the server default (America/Denver)` |
+
+### 5.9 Settings
+
+| Method and path | Permission | Body | Success | Errors |
+|---|---|---|---|---|
+| GET `/settings` | `settings.manage` | | 200 `Settings` | |
+| PUT `/settings` | `settings.manage` | `UpdateSettingsSchema` | 200 `Settings`, after the change | 400 `VALIDATION_ERROR`, field `companyTimeZone` |
+
+Body, where `null` goes back to the server default. The field is required:
+
+```json
+{ "companyTimeZone": "Asia/Manila" }
+```
+
+`Settings`, with the stored choice, the server default and the zone in use:
+
+```json
+{
+  "data": {
+    "companyTimeZone": "Asia/Manila",
+    "defaultTimeZone": "America/Denver",
+    "effectiveTimeZone": "Asia/Manila"
+  }
+}
+```
+
+- `effectiveTimeZone` differs from a non-null `companyTimeZone` only when the server does not know the stored zone.
+- **Accepted** (`TimeZoneSchema`): after trimming, 1 to `TIME_ZONE_MAX_LENGTH` (64) characters, starting with a letter, and accepted by `isValidTimeZone`; otherwise "Must be a known time zone name such as Asia/Manila". Offsets such as `+08:00` are refused on every runtime, although newer ones know them. `UTC` and `Etc/GMT-8` are names and allowed.
+- **Stored** as sent, except that the letter case is corrected: `asia/manila` becomes `Asia/Manila`. Aliases are not replaced, because browsers and Node disagree on the main name (`Asia/Calcutta` or `Asia/Kolkata`) and the page must find the stored name in its own list.
+- A PUT with the stored value returns 200 without `mutate` or an audit entry. Choosing the zone that happens to be the default is a change: it no longer follows the default.
+- The change is in force for every request after the response. Other signed-in people get the new `companyTimeZone` when their browser next loads `CurrentUser`, that is on a page reload or sign-in. Until then their pages show and enter times in the old zone, while dates computed by the server already follow the new one.
 
 ---
 
@@ -989,13 +1070,14 @@ The lists are sorted ignoring case. A changed spelling appears as one added and 
 | `/holidays` | "Holidays" | - | list by year; CRUD |
 | `/work-locations` | "Work locations" (icon `MapPin`) | `locations.manage` | list and CRUD |
 | `/audit-log` | "Audit log" | `audit.view` | table, action filter, paging |
+| `/settings` | "Settings" | `settings.manage` | company time zone |
 | `/profile` | "My profile" (in the user area) | - | own record, recent leave, balances, colleagues; `?view=account`: profile picture, phone, change password |
 
 A page the role may not use shows `h1` "No access" and "You do not have permission to view this page." An unknown path shows `h1` "Page not found". Signed out, every path goes to `/login` and returns to the requested in-app path afterwards.
 
 ### Layout
 
-Sidebar `<nav aria-label="Main">` with links and icons; `aria-current="page"` on the active one. A "Skip to content" link comes first. Below `lg` the sidebar becomes a `Dialog` opened by the button "Open menu" and closes after navigation. The user area shows the `Avatar` (`md`) to the left of name and role label, the "My profile" link and the button "Sign out". On navigation, set `document.title` to `<h1> - HRIS` and move focus to the `h1` (`tabIndex={-1}`).
+Sidebar `<nav aria-label="Main">` with links and icons; `aria-current="page"` on the active one. "Settings" is the last link, after "Audit log", with the `Settings` icon. A "Skip to content" link comes first. Below `lg` the sidebar becomes a `Dialog` opened by the button "Open menu" and closes after navigation. The user area shows the `Avatar` (`md`) to the left of name and role label, the "My profile" link and the button "Sign out". On navigation, set `document.title` to `<h1> - HRIS` and move focus to the `h1` (`tabIndex={-1}`).
 
 ### API layer
 
@@ -1067,7 +1149,7 @@ interface AvatarProps {
 | My profile, "Works with" | `sm` | before the name of each colleague |
 | My profile, "Profile picture" | `lg` | above the buttons |
 
-Labels in `labels.ts`: roles "Admin", "HR", "Manager", "Employee"; leave types "Vacation", "Sick", "Emergency", "Unpaid"; leave statuses "Pending", "Approved", "Rejected", "Cancelled"; day parts "Full day", "Morning", "Afternoon"; employee statuses "Active", "Inactive"; attendance states "Not timed in", "Working", "Finished for today".
+Labels in `labels.ts`: roles "Admin", "HR", "Manager", "Employee"; leave types "Vacation", "Sick", "Emergency", "Unpaid"; leave statuses "Pending", "Approved", "Rejected", "Cancelled"; day parts "Full day", "Morning", "Afternoon"; employee statuses "Active", "Inactive"; attendance states "Not timed in", "Working", "Finished for today"; the audit action `settings.updated` "Settings updated".
 
 ### Pages
 
@@ -1239,6 +1321,37 @@ The audit log's action filter gets the labels "Work location created", "Work loc
 
 Drawing also drops the metadata of the original, such as the place where a photo was taken.
 
+**Settings.** `GET /settings` through `api/settings.ts`, then one `Section` "Company time zone" with a form:
+
+| Element | Requirement |
+|---|---|
+| Text | "This decides today's date and how all attendance times are shown. Recorded times do not change." |
+| "Time zone" | `NativeSelect`, starting at the stored value. The value of an option is the full name, that of the server default is `""` and is sent as `null` |
+| Options | first "Server default (America/Denver)", with `defaultTimeZone`; then "UTC"; then one `<optgroup>` per region, both sorted by name |
+| Hint | the chosen zone with its full name and current time, such as "Asia/Manila: Dec 30, 2026 14:05", made with `formatDateTime` from the browser's clock. Renewed when the choice changes and every 30 seconds. Empty when `isValidTimeZone` refuses the name in this browser. Linked with `aria-describedby`, not a live region |
+| Unknown zone | when `companyTimeZone` is not `null` and differs from `effectiveTimeZone`, an `Alert`: "The server does not know the time zone <companyTimeZone> and uses <effectiveTimeZone> instead. Choose another one." |
+| "Save" | validates with `UpdateSettingsSchema`. An unchanged form sends nothing and shows the status "No changes to save." |
+| Success | keep the response as the new stored value, then `await refresh()` of `AuthProvider`, and only then end the pending state and show the page status "Settings saved." |
+| Failure | a `VALIDATION_ERROR` detail for `companyTimeZone` shows at the field (the browser can know a zone that the server does not); anything else in the form's `Alert`. The choice stays |
+
+`refresh()` reloads `CurrentUser` without clearing the screen, so the admin's next page already uses the new zone and the new today. If only that reload fails, the setting is saved and the old zone stays on screen until the next load.
+
+**The list**, in `lib/timeZones.ts`, is `Intl.supportedValuesOf('timeZone')`. The TypeScript `lib` here (ES2020) does not declare it, so extend the type; do not change `lib`, which would hide that older browsers lack it:
+
+```ts
+const intl: typeof Intl & { supportedValuesOf?: (key: 'timeZone') => string[] } = Intl;
+
+/** null when the browser cannot list its zones. Read on each call, so that tests can stub it. */
+export function supportedTimeZones(): string[] | null {
+  return intl.supportedValuesOf ? intl.supportedValuesOf('timeZone') : null;
+}
+```
+
+- **Texts** begin with the city, because typing in a native select jumps to the option whose text starts with the typed letters: "mani" finds Manila. The region, the part before the first `/`, is the group. The text is the last part, with any middle part in brackets, and `_` as a space: `Asia/Manila` is "Manila" in "Asia", `America/Argentina/Buenos_Aires` is "Buenos Aires (Argentina)" in "America". The hint shows the full name of the choice.
+- Names without a `/`, other than `UTC`, form a last group "Other". `UTC` appears once, whether or not the browser lists it.
+- A stored zone that the list lacks, such as an alias, is added by the same rules and is selected.
+- **Without a list** (older browsers, and jsdom on Node 14), "Time zone" is a text `Input` with the stored name, `autocomplete="off"`, `autocapitalize="none"` and `spellcheck="false"`, and the further hint "Enter a name such as Asia/Manila, or leave it empty for the server default (America/Denver)." Blank is sent as `null`. Everything else is the same, including `UpdateSettingsSchema`. A short built-in list would leave out somebody's zone and would have to be maintained.
+
 ---
 
 ## 7. QA & Acceptance Criteria
@@ -1252,7 +1365,9 @@ Drawing also drops the metadata of the original, such as the place where a photo
 - [ ] After every change, each active person with role `employee` in a department with exactly one manager reports to that manager
 - [ ] With at least one work location, nobody of any role can time in or out from outside every area, without a position or with one that is too inaccurate; with none, everybody can from anywhere
 - [ ] hr and admin can manage work locations, and nobody else can see them; no person's position is stored, logged or returned
-- [ ] Version 1, 2, 3 and 4 data files open with all their data, with positions for every department that has employees; users of a version 1 file can sign in with their email and with the derived username
+- [ ] An admin, and nobody else, can set the company time zone and go back to the server default. It applies at once, without a restart, on every page of the admin's session without a reload, and it survives a restart
+- [ ] Changing the zone alters no stored timestamp or `workDate`, and a stored zone the server does not know stops neither the start nor a request
+- [ ] Data files of versions 1 to 5 open with all their data, with positions for every department that has employees; users of a version 1 file can sign in with their email and with the derived username
 - [ ] Every role can upload, change and remove their own profile picture, and nobody can change another person's
 - [ ] The new picture appears on My profile and in the sidebar without a page reload, and in the directory and details of other people when they next load them
 - [ ] A picture is served only to a signed-in viewer who may see the person, also when the browser already has a copy; no JSON response or audit entry contains image data
@@ -1262,13 +1377,13 @@ Drawing also drops the metadata of the original, such as the place where a photo
 - [ ] No `any`, `@ts-ignore` or `@ts-nocheck`; nothing from `shared/` is duplicated
 - [ ] Deviations from the pinned versions are reported to the Tech Lead
 
-Split tests into independent files; Vitest runs them in parallel. API tests use Supertest with `createApp`, a new `MemoryDataStore` per test, a fixed `now`, `companyTimeZone: 'Asia/Manila'` and `scryptCost: 1024`. Insert employees and sessions through a helper rather than logging in each time. Never depend on the real date or on other files' data.
+Split tests into independent files; Vitest runs them in parallel. API tests use Supertest with `createApp`, a new `MemoryDataStore` per test, a fixed `now`, `defaultTimeZone: 'Asia/Manila'` and `scryptCost: 1024`. Insert employees and sessions through a helper rather than logging in each time. Never depend on the real date or on other files' data.
 
 ### 7.1 Authorization and redaction (highest priority)
 
 `server/tests/authorization.test.ts`, table-driven:
 
-- Every endpoint, including the three for pictures and the four for work locations, without a cookie returns 401. Every endpoint with a permission returns 403 to each role lacking it, before validating the body.
+- Every endpoint, including the three for pictures, the four for work locations and the two for settings, without a cookie returns 401. Every endpoint with a permission returns 403 to each role lacking it, before validating the body.
 - **Privilege escalation:** hr cannot edit, deactivate, reactivate or reset an admin, create one, or promote anyone (including themselves) to admin. Nobody changes their own role or deactivates themselves. A manager cannot use any employee, department, holiday, work location, balance or correction endpoint that needs a permission they lack. Two admins deactivating each other at the same time leave one active.
 - **Sessions:** deactivation and password reset end existing sessions at once. A demoted user loses rights on the next request. A changed password ends other sessions but not the current one. Expired and made-up tokens give 401.
 - No response of any endpoint contains `passwordHash`, `tokenHash` or the password sent.
@@ -1298,8 +1413,12 @@ Split tests into independent files; Vitest runs them in parallel. API tests use 
 | `avatar.test.ts`, serving | the three headers and `nosniff`; `If-None-Match` gives 304 without a body, but 401 when signed out and 404 after the person is deactivated; HEAD; missing or invalid `v` 400; unknown person, no picture and other `v` 404 with their codes; 404s carry `no-store`; a colleague (basic) may see it; a deactivated person's picture only with `employees.manage`; `avatarVersion` in list, details and `/auth/me` |
 | `avatar.test.ts`, audit | one `employee.updated` entry per upload and removal, with the summaries of 5.8 and without the version or image data |
 | `avatarStore.test.ts` | temporary directory: write, reopen, read; file name and place; a missing file reads as `null` and can be removed; a failed write leaves no `.tmp`; `removeUnusedAvatars` deletes old unused `.jpg` and `.tmp` files, and keeps used, recent and differently named files, and all files when there are no employees; a missing directory is fine |
-| `schemas.test.ts` | shared schemas and date helpers: leap days, time zones around midnight, `zonedDateTimeToIso` across a daylight saving change, half days, `leaveConflicts`, the role matrix, `UsernameSchema` (1, 2, 30 and 31 characters, "@", spaces, leading `.`, upper case), `PositionsSchema`, `managerRule` (each kind, the person themselves, inactive managers, hr and admin in the department, no department), the limits and messages of the work location schemas, `distanceMeters` (0 for the same point, one degree of latitude is about 111,195 m, across the 180th meridian, opposite points without `NaN`), `isInsideWorkLocation` (just inside, just outside, second of two areas, no areas) |
-| `auth.test.ts` | login by email and by username, each in mixed case; cookie attributes, logout, throttle and `Retry-After`; same answer for unknown email, unknown username, wrong and inactive; forced password change; bootstrap admin with the default and a given username |
+| `schemas.test.ts` | shared schemas and date helpers: leap days, time zones around midnight, `zonedDateTimeToIso` across a daylight saving change, half days, `leaveConflicts`, the role matrix, `UsernameSchema` (1, 2, 30 and 31 characters, "@", spaces, leading `.`, upper case), `PositionsSchema`, `managerRule` (each kind, the person themselves, inactive managers, hr and admin in the department, no department), the limits and messages of the work location schemas, `distanceMeters` (0 for the same point, one degree of latitude is about 111,195 m, across the 180th meridian, opposite points without `NaN`), `isInsideWorkLocation` (just inside, just outside, second of two areas, no areas), `TimeZoneSchema` (`UTC`, a corrected letter case, an alias kept, blank, 65 characters, `+08:00`, an unknown name) |
+| `settings.test.ts`, endpoints | GET and PUT for admin, 403 for hr, manager and employee; the default without a choice; a choice wins over the default; `null` goes back; missing field, extra key and invalid zones give 400 and change nothing; the audit summaries of 5.8 with the actor as target; the same value again writes no audit entry |
+| `settings.test.ts`, effect | in one running app, with a `now` at which the old and new zone have different dates: `companyTimeZone` and `today` in `/auth/me`, PATCH `/profile` and the avatar endpoints; `date` of the attendance and `today` of the dashboard; the `workDate` of a new time in, a created and a corrected entry; the first date allowed for filing leave; cancelling approved leave that starts on the date that is today in only one of the zones; the default year of the balances around New Year |
+| `settings.test.ts`, existing data | after a change every stored entry has the same `workDate`, `timeIn` and `timeOut`; an open entry is still `working` and can be timed out; correcting only the time out keeps `workDate`, correcting the time in recomputes it |
+| `settings.test.ts`, unknown zone | with a stored `Mars/Base`, requests work in the default zone, GET returns it as `companyTimeZone` with the default as `effectiveTimeZone`, and an admin can replace it |
+| `auth.test.ts` | login by email and by username, each in mixed case; cookie attributes, logout, throttle and `Retry-After`; same answer for unknown email, unknown username, wrong and inactive; forced password change; bootstrap admin with the default and a given username, hired on today's date in the stored zone if there is one |
 | `auth.test.ts`, throttle | after 3 failures by email and 2 by username, the right password gives 401 `INVALID_CREDENTIALS` by either name, not 429; the sixth attempt with one identifier gives 429, for a known and an unknown one alike; success clears the counters of both names; another account from the same IP is not affected |
 | `employees.test.ts` | CRUD, search, every account rule, `USERNAME_TAKEN` on create and PATCH (other case, inactive owner), keeping your own username, login with a changed username, cycle of length 1, 2 and 3 |
 | `employees.test.ts`, positions | create and PATCH with a position of another department, another letter case, only the department changed, and both changed to a valid pair; `departmentId` null, empty and missing give 400; `DEPARTMENT_REQUIRED` for a person without a department; PATCH of the phone, and of the stored position and department unchanged, accepted for an older record |
@@ -1314,8 +1433,8 @@ Split tests into independent files; Vitest runs them in parallel. API tests use 
 | `workLocations.test.ts`, the check | for time in and time out and each role: inside, outside, inside the second of two, no position, accuracy 200 accepted and 201 refused, also right at the centre; outside by less than the accuracy is refused; a refusal leaves the database unchanged; state errors come before location errors; with no work location `{}` works and `locationRequired` is false; a malformed position is 400 even then; adding the first and deleting the last one take effect at once; corrections are not checked |
 | `dashboard.test.ts`, `audit.test.ts` | per role; no secrets or reasons in the audit log; paging |
 | `http.test.ts` | one test per general error code; 415 without a content type; OPTIONS 404; HEAD; unknown route 404 signed out; logging without the query; 500 hides the message (silence `console.error`) |
-| `jsonFileDataStore.test.ts` | temporary directory; reopen keeps data; 50 parallel changes; a throwing change alters nothing; invalid file rejected and left untouched; version 1 upgrade: the examples of section 3, the length limit with a suffix, same result on a second open, file unchanged by `open` and version 5 after the first change; version 2 upgrade: everything else kept, `avatarVersion: null` for each employee, inactive ones included, file unchanged by `open` and version 5 after the first change; version 3 upgrade: positions of active and inactive people, spellings that differ by case, a department without employees, an employee without a department; exactly one, several and no managers, an inactive person and a hand-made loop left alone, `updatedAt` kept, no audit entry, file unchanged by `open`; version 4 upgrade: everything else kept, `workLocations: []`, file unchanged by `open` and version 5 after the first change; invalid version 1, 2, 3 or 4 file, version 2 file without usernames, version 3 file without `avatarVersion` or with one that is not a UUID, or with `positions`, version 4 file without `positions` or with `workLocations`, version 5 file without `workLocations`, and unknown version (6) rejected and left untouched |
-| `seed.test.ts` | seeded data passes the database schema; every position is in its department's list and every active employee follows `managerRule`; Sofia, not Marco, sees Priya's leave in full; refuses to overwrite and to run in production; `--force` removes the old pictures from the store |
+| `jsonFileDataStore.test.ts` | temporary directory; reopen keeps data; 50 parallel changes; a throwing change alters nothing; invalid file rejected and left untouched; version 1 upgrade: the examples of section 3, the length limit with a suffix, same result on a second open, file unchanged by `open` and version 6 after the first change; version 2 upgrade: everything else kept, `avatarVersion: null` for each employee, inactive ones included, file unchanged by `open` and version 6 after the first change; version 3 upgrade: positions of active and inactive people, spellings that differ by case, a department without employees, an employee without a department; exactly one, several and no managers, an inactive person and a hand-made loop left alone, `updatedAt` kept, no audit entry, file unchanged by `open`; version 4 upgrade: everything else kept, `companyTimeZone: null`, file unchanged by `open` and version 6 after the first change; version 5 upgrade: everything else kept, the chosen zone included, `workLocations: []`, file unchanged by `open`, and an added work location kept on reopen; a chosen zone is kept on reopen; a file with an unknown zone name opens; invalid version 1, 2, 3, 4 or 5 file, version 2 file without usernames, version 3 file without `avatarVersion` or with one that is not a UUID, or with `positions`, version 4 file without `positions` or with `settings`, version 5 file without `settings` or with `workLocations`, version 6 file with a number as zone or without `workLocations`, and unknown version (7) rejected and left untouched |
+| `seed.test.ts` | seeded data passes the database schema; every position is in its department's list and every active employee follows `managerRule`; Sofia, not Marco, sees Priya's leave in full; refuses to overwrite and to run in production; `--force` removes the old pictures from the store and resets the time zone setting to `null` |
 
 **Fixtures in `helpers/world.ts`.** Priya (Sales, reports to Marco) and Colin (Engineering, reports to Sofia) do not follow the automatic manager. Keep them: they are inserted directly, as an older file or a hand-edited one could contain them, and visibility reads only the stored `managerId`. Say so in their comments. Any PATCH of theirs, and any change of the managers of their department, can point them to its manager, so tests of the rule itself use people created through the API. Give both departments the positions "Staff" and "Analyst".
 
@@ -1341,6 +1460,7 @@ One file per page plus `http.test.ts` (every row of the failure table, the empty
 - Time card, location (mock `@/lib/geolocation`, keeping the real `GeolocationError`): with `locationRequired` false it sends `{}` and never asks; with true it asks only on the press, shows the waiting text with the button disabled, and sends the position, for time in and time out; a `GeolocationError` shows its message, sends no POST and reloads; `LOCATION_REQUIRED` reloads, and the next press asks; `OUTSIDE_WORK_LOCATION` shows its message; leaving the page while waiting sends nothing.
 - `geolocation.test.ts`: every row of the message table, the options passed, and only the three values returned. jsdom has no `navigator.geolocation`; define it in the test and remove it afterwards.
 - Work locations: in the navigation for hr and admin only; the explanation and the empty text; field errors, an empty box included, send nothing; numbers are sent as numbers; "Use my current location" fills and rounds the coordinates and sends nothing, and fills nothing when too inaccurate or failed; `WORK_LOCATION_NAME_TAKEN` keeps the dialog open; the extra sentence when deleting the only one.
+- Settings (stub `Intl.supportedValuesOf` with a short list and restore it after each test): the link is last for admin and missing for the others, who get "No access" without a request; the server default is first and selected when nothing is stored; groups, "Buenos Aires (Argentina)" and a single "UTC"; a stored zone that is not in the list is shown and selected; the hint follows the choice, with a fixed clock; Save sends the full name, or `null` for the default; an unchanged form sends nothing; after saving, `/auth/me` is loaded again, "Settings saved." appears, and the attendance page shows times in the new zone without a reload; a 400 shows at the field and keeps the choice; the alert for a zone the server does not know. Without `supportedValuesOf`: the text field with the stored name, blank sends `null`, an unknown name shows the message and sends nothing.
 - Dialogs: name and description, Escape cancels, locked while pending, failure stays inside, focus returns. Opening one logs no `console.error` or `console.warn`.
 
 #### Testing with Radix in jsdom
@@ -1937,7 +2057,7 @@ Server environment variables, read from the process environment (no `.env` loade
 | `PORT` | `4100` | integer 1 to 65535 |
 | `HOST` | `127.0.0.1` | non-empty |
 | `DATA_FILE` | `data/hris.json` | non-empty; resolved against `process.cwd()`, which npm scripts set to `server/`. Profile pictures are in `<DATA_FILE>.avatars` beside it |
-| `COMPANY_TIMEZONE` | the server's own zone | IANA name accepted by `isValidTimeZone` |
+| `COMPANY_TIMEZONE` | the server's own zone | IANA name accepted by `isValidTimeZone`. Only the default: a zone that an admin has chosen in Settings wins over it |
 | `SESSION_TTL_HOURS` | `12` | integer 1 to 168 |
 | `COOKIE_SECURE` | `false` | `true` or `false`; must be `true` behind HTTPS. Log a warning when `NODE_ENV=production` and it is `false` |
 | `BOOTSTRAP_ADMIN_NAME`, `BOOTSTRAP_ADMIN_EMAIL`, `BOOTSTRAP_ADMIN_PASSWORD` | unset | all three or none; same rules as creating an employee |
@@ -1949,11 +2069,11 @@ Client variables, read by `vite.config.ts`: `CLIENT_PORT` (5180), `CLIENT_PREVIE
 
 ### First admin
 
-On start, if there is **no active admin** and the bootstrap variables are set, create one with position "Administrator", no department or manager (the only way a new record has no department), hired today and `mustChangePassword: true`. Log the email and username, never the password. If the email or the username is already used, log which variable to change and exit with code 1. If an active admin exists, ignore the variables. With neither an admin nor the variables, log a warning that names them and start anyway. This creation writes no audit entry.
+On start, if there is **no active admin** and the bootstrap variables are set, create one with position "Administrator", no department or manager (the only way a new record has no department), hired today (in the effective company zone) and `mustChangePassword: true`. Log the email and username, never the password. If the email or the username is already used, log which variable to change and exit with code 1. If an active admin exists, ignore the variables. With neither an admin nor the variables, log a warning that names them and start anyway. This creation writes no audit entry.
 
 ### Demo data
 
-`npm run build`, then `npm run seed` in `server/`, with the server stopped. It never runs by itself. It refuses with exit code 1 when `NODE_ENV=production`, always, and when the data file already has employees, unless called as `npm run seed -- --force`, which replaces everything. It prints the logins, each with username and email, and the password.
+`npm run build`, then `npm run seed` in `server/`, with the server stopped. It never runs by itself. It refuses with exit code 1 when `NODE_ENV=production`, always, and when the data file already has employees, unless called as `npm run seed -- --force`, which replaces everything, including the settings: the company time zone is the server default afterwards, and the dates are computed in it. It prints the logins, each with username and email, and the password.
 
 Demo accounts have no pictures (`avatarVersion: null`). With `--force`, `seedDatabase` remembers the `avatarVersion`s it replaces inside its `mutate` and, once that has succeeded, removes each from `store.avatars`; a failure there is logged and does not fail the seed.
 

@@ -15,6 +15,7 @@ import {
   recordScopesFor,
   TimeClockSchema,
   timeInTimeZone,
+  TimeZoneSchema,
   UsernameSchema,
   WorkLocationInputSchema,
   zonedDateTimeToIso,
@@ -42,6 +43,23 @@ describe('dates', () => {
     expect(zonedDateTimeToIso('2027-03-14', '12:00', 'America/New_York')).toBe(
       '2027-03-14T16:00:00.000Z',
     );
+  });
+});
+
+describe('time zones', () => {
+  it.each([
+    ['UTC', 'UTC'],
+    ['Etc/GMT-8', 'Etc/GMT-8'],
+    [' asia/manila ', 'Asia/Manila'],
+    // An alias is kept: runtimes disagree on the main name.
+    ['Asia/Calcutta', 'Asia/Calcutta'],
+    ['Asia/Kolkata', 'Asia/Kolkata'],
+  ])('accepts %s', (value, stored) => {
+    expect(TimeZoneSchema.parse(value)).toBe(stored);
+  });
+
+  it.each(['', '   ', 'a'.repeat(65), '+08:00', '-0700', 'Mars/Base'])('refuses "%s"', (value) => {
+    expect(TimeZoneSchema.safeParse(value).success).toBe(false);
   });
 });
 

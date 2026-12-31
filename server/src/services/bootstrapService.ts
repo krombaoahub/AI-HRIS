@@ -3,10 +3,11 @@ import { randomUUID } from 'crypto';
 import type { BootstrapAdmin } from '../config';
 import type { Database, DataStore } from '../repositories/dataStore';
 import { hashPassword } from '../utils/password';
+import { companyTimeZone } from './context';
 
 interface BootstrapOptions {
   admin: BootstrapAdmin | undefined;
-  companyTimeZone: string;
+  defaultTimeZone: string;
   now?: () => Date;
   scryptCost?: number;
 }
@@ -20,7 +21,7 @@ function hasActiveAdmin(db: Readonly<Database>): boolean {
 /** Creates the first admin. Writes no audit entry. */
 export async function bootstrapAdmin(
   store: DataStore,
-  { admin, companyTimeZone, now = () => new Date(), scryptCost }: BootstrapOptions,
+  { admin, defaultTimeZone, now = () => new Date(), scryptCost }: BootstrapOptions,
 ): Promise<BootstrapResult> {
   if (hasActiveAdmin(store.read())) return 'exists';
   if (!admin) return 'missing';
@@ -45,7 +46,7 @@ export async function bootstrapAdmin(
       position: 'Administrator',
       departmentId: null,
       managerId: null,
-      hireDate: dateInTimeZone(now(), companyTimeZone),
+      hireDate: dateInTimeZone(now(), companyTimeZone(draft, defaultTimeZone)),
       phone: '',
       avatarVersion: null,
       createdAt: at,

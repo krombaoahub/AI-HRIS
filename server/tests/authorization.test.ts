@@ -62,6 +62,8 @@ const ENDPOINTS: Endpoint[] = [
   ['get', '/calendar', null],
   ['get', '/dashboard', null],
   ['get', '/audit-log', 'audit.view'],
+  ['get', '/settings', 'settings.manage'],
+  ['put', '/settings', 'settings.manage'],
 ];
 
 const ROLES = ['employee', 'manager', 'hr', 'admin'] as const;

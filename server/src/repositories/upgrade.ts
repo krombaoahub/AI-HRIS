@@ -7,11 +7,13 @@ import {
   DatabaseV2Schema,
   DatabaseV3Schema,
   DatabaseV4Schema,
+  DatabaseV5Schema,
   type Database,
   type DatabaseV1,
   type DatabaseV2,
   type DatabaseV3,
   type DatabaseV4,
+  type DatabaseV5,
 } from './dataStore';
 
 function versionOf(json: unknown): unknown {
@@ -77,9 +79,14 @@ function addPositions(old: DatabaseV3): DatabaseV4 {
   return { ...old, version: 4, departments, employees };
 }
 
-/** Version 5. Self-contained, so that it can be renumbered. */
-function addWorkLocations(old: DatabaseV4): Database {
-  return { ...old, version: 5, workLocations: [] };
+/** No zone is chosen, so the server default applies as before. */
+function addSettings(old: DatabaseV4): DatabaseV5 {
+  return { ...old, version: 5, settings: { companyTimeZone: null } };
+}
+
+/** Without a work location nothing is checked, as before. */
+function addWorkLocations(old: DatabaseV5): Database {
+  return { ...old, version: 6, workLocations: [] };
 }
 
 /**
@@ -92,6 +99,7 @@ export function upgrade(json: unknown): unknown {
   if (versionOf(current) === 1) current = addUsernames(DatabaseV1Schema.parse(current));
   if (versionOf(current) === 2) current = addAvatarVersions(DatabaseV2Schema.parse(current));
   if (versionOf(current) === 3) current = addPositions(DatabaseV3Schema.parse(current));
-  if (versionOf(current) === 4) current = addWorkLocations(DatabaseV4Schema.parse(current));
+  if (versionOf(current) === 4) current = addSettings(DatabaseV4Schema.parse(current));
+  if (versionOf(current) === 5) current = addWorkLocations(DatabaseV5Schema.parse(current));
   return current;
 }

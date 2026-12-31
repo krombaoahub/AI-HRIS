@@ -7,7 +7,7 @@ async function main(): Promise<void> {
   const config = loadConfig(process.env);
   const store = await JsonFileDataStore.open(config.dataFile);
   await seedDatabase(store, {
-    companyTimeZone: config.companyTimeZone,
+    defaultTimeZone: config.defaultTimeZone,
     nodeEnv: process.env.NODE_ENV,
     force: process.argv.includes('--force'),
   });

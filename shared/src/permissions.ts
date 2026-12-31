@@ -18,6 +18,7 @@ export const PermissionSchema = z.enum([
   'announcements.manageDepartment',
   'announcements.manageAll',
   'audit.view',
+  'settings.manage',
 ]);
 export type Permission = z.infer<typeof PermissionSchema>;
 
@@ -45,7 +46,7 @@ export const ROLE_PERMISSIONS: Readonly<Record<Role, readonly Permission[]>> = {
   employee: [],
   manager: MANAGER_PERMISSIONS,
   hr: HR_PERMISSIONS,
-  admin: [...HR_PERMISSIONS, 'employees.manageAdmins', 'audit.view'],
+  admin: [...HR_PERMISSIONS, 'employees.manageAdmins', 'audit.view', 'settings.manage'],
 };
 
 export function can(role: Role, permission: Permission): boolean {

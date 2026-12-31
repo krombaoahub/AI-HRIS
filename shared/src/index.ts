@@ -13,4 +13,5 @@ export * from './errors';
 export * from './holidays';
 export * from './leave';
 export * from './permissions';
+export * from './settings';
 export * from './workLocations';

@@ -9,6 +9,7 @@ import {
   Megaphone,
   PartyPopper,
   Plane,
+  Settings,
   Users,
   type LucideIcon,
 } from 'lucide-react';
@@ -36,6 +37,7 @@ const ITEMS: NavItem[] = [
     permission: 'locations.manage',
   },
   { to: '/audit-log', label: 'Audit log', icon: History, permission: 'audit.view' },
+  { to: '/settings', label: 'Settings', icon: Settings, permission: 'settings.manage' },
 ];
 
 export function navItemsFor(role: Role): NavItem[] {

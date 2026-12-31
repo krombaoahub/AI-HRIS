@@ -4,7 +4,7 @@ import { compareIgnoringCase, compareText } from '../utils/sort';
 import { canDecideLeave, isInCalendarScope, requireViewer } from './access';
 import { visibleAnnouncements } from './announcementService';
 import { attendanceToday } from './attendanceService';
-import { today, type AuthContext, type ServiceContext } from './context';
+import { companyTimeZone, today, type AuthContext, type ServiceContext } from './context';
 import { sortedHolidays } from './holidayService';
 import { balanceSummary } from './leaveBalances';
 import { isStale, toAnnouncement, toHoliday } from './mappers';
@@ -31,7 +31,8 @@ export class DashboardService {
     const db = this.ctx.store.read();
     const viewer = requireViewer(db, auth);
     const now = this.ctx.now();
-    const date = today(this.ctx);
+    const date = today(this.ctx, db);
+    const zone = companyTimeZone(db, this.ctx.defaultTimeZone);
     const onLeave = leaveOn(db, date);
 
     const scopes = calendarScopesFor(viewer.role);
@@ -77,7 +78,7 @@ export class DashboardService {
 
     return {
       today: date,
-      attendance: attendanceToday(db, viewer.id, now, this.ctx.companyTimeZone),
+      attendance: attendanceToday(db, viewer.id, now, zone),
       leaveBalances: balanceSummary(db, viewer, Number(date.slice(0, 4))),
       myPendingRequests: db.leaveRequests.filter(
         (item) => item.employeeId === viewer.id && item.status === 'pending',

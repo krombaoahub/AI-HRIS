@@ -38,7 +38,7 @@ export const CurrentUserSchema = z
   .object({
     user: FullEmployeeSchema,
     mustChangePassword: z.boolean(),
-    /** IANA name; all attendance times are displayed and entered in this zone. */
+    /** The effective zone of `Settings`; all attendance times are displayed and entered in it. */
     companyTimeZone: z.string(),
     /** Today in the company time zone. */
     today: IsoDateSchema,

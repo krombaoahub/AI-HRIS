@@ -8,6 +8,7 @@ import { createEmployeeController } from './controllers/employeeController';
 import { createHolidayController } from './controllers/holidayController';
 import { createLeaveController } from './controllers/leaveController';
 import { createOverviewController } from './controllers/overviewController';
+import { createSettingsController } from './controllers/settingsController';
 import { createWorkLocationController } from './controllers/workLocationController';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler';
 import { createRequestLogger } from './middleware/requestLogger';
@@ -23,6 +24,7 @@ import { createGuards } from './routes/guards';
 import { holidayRoutes } from './routes/holidayRoutes';
 import { leaveRoutes } from './routes/leaveRoutes';
 import { overviewRoutes } from './routes/overviewRoutes';
+import { settingsRoutes } from './routes/settingsRoutes';
 import { workLocationRoutes } from './routes/workLocationRoutes';
 import { AnnouncementService } from './services/announcementService';
 import { AttendanceService } from './services/attendanceService';
@@ -36,6 +38,7 @@ import { DepartmentService } from './services/departmentService';
 import { EmployeeService } from './services/employeeService';
 import { HolidayService } from './services/holidayService';
 import { LeaveService } from './services/leaveService';
+import { SettingsService } from './services/settingsService';
 import { WorkLocationService } from './services/workLocationService';
 import { LoginThrottle } from './utils/loginThrottle';
 import { DEFAULT_SCRYPT_COST } from './utils/password';
@@ -44,7 +47,8 @@ const DEFAULT_SESSION_TTL_MS = 12 * 60 * 60 * 1000;
 
 export interface AppDependencies {
   store: DataStore;
-  companyTimeZone: string;
+  /** Used while the admin has chosen no company time zone. */
+  defaultTimeZone: string;
   now?: () => Date;
   scryptCost?: number;
   sessionTtlMs?: number;
@@ -57,7 +61,7 @@ export function createApp(deps: AppDependencies): express.Express {
   const now = deps.now ?? (() => new Date());
   const ctx: ServiceContext = {
     store: deps.store,
-    companyTimeZone: deps.companyTimeZone,
+    defaultTimeZone: deps.defaultTimeZone,
     now,
     scryptCost: deps.scryptCost ?? DEFAULT_SCRYPT_COST,
     sessionTtlMs: deps.sessionTtlMs ?? DEFAULT_SESSION_TTL_MS,
@@ -101,6 +105,7 @@ export function createApp(deps: AppDependencies): express.Express {
       ),
       guards,
     ),
+    settingsRoutes(createSettingsController(new SettingsService(ctx)), guards),
   );
 
   app.use(notFoundHandler);

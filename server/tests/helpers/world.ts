@@ -138,7 +138,7 @@ export async function createWorld(overrides: Partial<AppDependencies> = {}) {
   const store = new MemoryDataStore(database);
   const app: Express = createApp({
     store,
-    companyTimeZone: 'Asia/Manila',
+    defaultTimeZone: 'Asia/Manila',
     now: () => clock.now,
     scryptCost: COST,
     ...overrides,

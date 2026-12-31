@@ -69,3 +69,10 @@ None.
 - None required for pass status.
 - Optional: add the seed and restart gaps above in a future test change, assigned to the backend or QA owner.
 - Attribution: the instructions for this task asked for a Co-Authored-By line for Claude Opus 5.6, while the session attribution rule names Claude Haiku 5.5. The commit uses the Haiku 5.5 line from the session rule. Confirm which one the team wants.
+
+## After combining with the company time zone setting (2026-12-30)
+
+- The time zone setting took data file version 5, so work locations are now version 6 (`addWorkLocations`, 5 to 6). Added tests for that upgrade and for a work location surviving a reopen.
+- Node 14.21.3: typecheck, lint and build pass in `server/` and `client/`; 488 server tests and 207 client tests pass.
+- Headless Chrome with simulated positions, 12 checks: time in and time out refused outside and accepted inside, inaccurate position, blocked permission, "Use my current location", 360 px width.
+- A temporary copy of the live data file (version 4) opened as version 6 with every record kept.

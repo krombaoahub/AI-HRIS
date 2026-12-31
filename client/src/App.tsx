@@ -15,6 +15,7 @@ import { LeavePage } from '@/pages/LeavePage';
 import { LoginPage } from '@/pages/LoginPage';
 import { NotFoundPage } from '@/pages/NotFoundPage';
 import { ProfilePage } from '@/pages/ProfilePage';
+import { SettingsPage } from '@/pages/SettingsPage';
 import { WorkLocationsPage } from '@/pages/WorkLocationsPage';
 
 export function App() {
@@ -39,6 +40,9 @@ export function App() {
             </Route>
             <Route element={<RequirePermission permission="audit.view" />}>
               <Route path="audit-log" element={<AuditLogPage />} />
+            </Route>
+            <Route element={<RequirePermission permission="settings.manage" />}>
+              <Route path="settings" element={<SettingsPage />} />
             </Route>
             <Route path="profile" element={<ProfilePage />} />
             <Route path="change-password" element={<ChangePasswordPage />} />
