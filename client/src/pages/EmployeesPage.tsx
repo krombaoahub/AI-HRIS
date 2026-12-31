@@ -28,6 +28,8 @@ type Open =
 export function EmployeesPage() {
   const { user } = useCurrentUser();
   const manage = can(user.role, 'employees.manage');
+  // An employee sees little beyond their own department, so there is nothing to filter by.
+  const byDepartment = can(user.role, 'team.view');
   const [filters, setFilters] = useState({ search: '', departmentId: '', status: 'active' });
   const search = useDebounced(filters.search.trim(), 300);
   const query = {
@@ -37,7 +39,10 @@ export function EmployeesPage() {
     status: manage ? filters.status : undefined,
   };
   const employees = useResource(() => listEmployees(query), JSON.stringify(query));
-  const departments = useResource(listDepartments, 'departments');
+  const departments = useResource(
+    () => (byDepartment ? listDepartments() : Promise.resolve([])),
+    'departments',
+  );
   const dialogs = useDialogs<Open>(employees.reload);
   const { dialog } = dialogs;
   const actions = { close: dialogs.close, done: dialogs.done, notFound: dialogs.notFound };
@@ -66,6 +71,7 @@ export function EmployeesPage() {
       <EmployeeFilterBar
         values={filters}
         departments={departments.data ?? []}
+        showDepartment={byDepartment}
         showStatus={manage}
         onChange={setFilters}
       />

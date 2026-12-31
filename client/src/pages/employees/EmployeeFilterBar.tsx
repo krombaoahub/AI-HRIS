@@ -12,11 +12,13 @@ export interface FilterValues {
 export function EmployeeFilterBar({
   values,
   departments,
+  showDepartment,
   showStatus,
   onChange,
 }: {
   values: FilterValues;
   departments: Department[];
+  showDepartment: boolean;
   showStatus: boolean;
   onChange: (values: FilterValues) => void;
 }) {
@@ -32,22 +34,24 @@ export function EmployeeFilterBar({
           />
         )}
       </Field>
-      <Field label="Department">
-        {(props) => (
-          <NativeSelect
-            {...props}
-            value={values.departmentId}
-            onChange={(e) => onChange({ ...values, departmentId: e.target.value })}
-          >
-            <option value="">All departments</option>
-            {departments.map((department) => (
-              <option key={department.id} value={department.id}>
-                {department.name}
-              </option>
-            ))}
-          </NativeSelect>
-        )}
-      </Field>
+      {showDepartment && (
+        <Field label="Department">
+          {(props) => (
+            <NativeSelect
+              {...props}
+              value={values.departmentId}
+              onChange={(e) => onChange({ ...values, departmentId: e.target.value })}
+            >
+              <option value="">All departments</option>
+              {departments.map((department) => (
+                <option key={department.id} value={department.id}>
+                  {department.name}
+                </option>
+              ))}
+            </NativeSelect>
+          )}
+        </Field>
+      )}
       {showStatus && (
         <Field label="Status">
           {(props) => (

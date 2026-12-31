@@ -63,9 +63,25 @@ describe('employees', () => {
       expect(within(dialog).queryByText(term)).not.toBeInTheDocument(),
     );
     expect(screen.queryByLabelText('Status')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Department')).not.toBeInTheDocument();
+    expect(api.sent('GET /departments')).toHaveLength(0);
     expect(screen.queryByRole('button', { name: 'Add employee' })).not.toBeInTheDocument();
     expect(api.sent('GET /employees')[0].query).toEqual({});
     expect(api.sent('GET /leave-balances')).toHaveLength(0);
+  });
+
+  it('lets a manager filter by department', async () => {
+    const api = mockApi({
+      'GET /auth/me': ok(currentUser('manager')),
+      'GET /departments': ok([ENGINEERING]),
+      'GET /employees': ok([ben]),
+    });
+    const user = renderApp('/employees');
+    await screen.findByRole('option', { name: 'Engineering' });
+    await user.selectOptions(screen.getByLabelText('Department'), ENGINEERING.id);
+    await waitFor(() =>
+      expect(api.sent('GET /employees').pop()?.query).toEqual({ departmentId: ENGINEERING.id }),
+    );
   });
 
   it('limits row actions by role and for yourself', async () => {
