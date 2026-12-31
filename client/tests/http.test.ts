@@ -75,7 +75,7 @@ describe('API client', () => {
   it('sends {} with a content type for POST, and neither for GET', async () => {
     const fetchMock = vi.fn().mockResolvedValue(toResponse(ok(attendanceToday())));
     vi.stubGlobal('fetch', fetchMock);
-    await timeIn();
+    await timeIn({});
     expect(fetchMock).toHaveBeenLastCalledWith('/api/v1/attendance/time-in', {
       method: 'POST',
       credentials: 'same-origin',

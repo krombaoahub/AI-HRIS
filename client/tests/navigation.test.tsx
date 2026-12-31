@@ -9,8 +9,8 @@ const COMMON = ['Dashboard', 'Calendar', 'Leave', 'Attendance', 'Employees'];
 const NAV: Record<Role, string[]> = {
   employee: [...COMMON, 'Announcements', 'Holidays'],
   manager: [...COMMON, 'Announcements', 'Holidays'],
-  hr: [...COMMON, 'Departments', 'Announcements', 'Holidays'],
-  admin: [...COMMON, 'Departments', 'Announcements', 'Holidays', 'Audit log'],
+  hr: [...COMMON, 'Departments', 'Announcements', 'Holidays', 'Work locations'],
+  admin: [...COMMON, 'Departments', 'Announcements', 'Holidays', 'Work locations', 'Audit log'],
 };
 
 function signedIn(role: Role) {
@@ -19,6 +19,7 @@ function signedIn(role: Role) {
     'GET /dashboard': ok(dashboard()),
     'GET /departments': ok([]),
     'GET /holidays': ok([]),
+    'GET /work-locations': ok([]),
     'GET /audit-log': { status: 200, body: { data: [], total: 0 } },
   });
 }
@@ -38,6 +39,7 @@ describe.each(['employee', 'manager', 'hr', 'admin'] as const)('navigation for %
 
   it.each([
     ['/departments', 'Departments', 'GET /departments'],
+    ['/work-locations', 'Work locations', 'GET /work-locations'],
     ['/audit-log', 'Audit log', 'GET /audit-log'],
   ])('guards %s', async (path, label, route) => {
     const api = signedIn(role);

@@ -46,10 +46,17 @@ export function TimeCard({
                 {formatTime(clock.now.toISOString(), timeZone)} company time
               </p>
             </div>
-            <Button size="lg" disabled={clock.pending} onClick={clock.toggle}>
-              {working ? <LogOut aria-hidden="true" /> : <LogIn aria-hidden="true" />}
-              {working ? 'Time out' : 'Time in'}
-            </Button>
+            <div className="flex max-w-xs flex-col items-start gap-2">
+              <Button size="lg" disabled={clock.pending} onClick={clock.toggle}>
+                {working ? <LogOut aria-hidden="true" /> : <LogIn aria-hidden="true" />}
+                {working ? 'Time out' : 'Time in'}
+              </Button>
+              {attendance.locationRequired && (
+                <p className="text-sm text-muted-foreground">
+                  Your location is checked when you time in or out. It is not saved.
+                </p>
+              )}
+            </div>
           </div>
           {attendance.staleCount > 0 && (
             <p className="rounded-md border border-warning bg-warning-subtle px-3 py-2 text-sm text-warning-strong">
