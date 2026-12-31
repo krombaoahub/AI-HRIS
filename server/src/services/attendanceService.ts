@@ -7,6 +7,7 @@ import {
   type AttendanceToday,
   type CorrectAttendanceEntryDTO,
   type CreateAttendanceEntryDTO,
+  type TimeClockDTO,
 } from '@app/shared';
 import { randomUUID } from 'crypto';
 import type { AttendanceRecord, Database } from '../repositories/dataStore';
@@ -16,6 +17,7 @@ import { findVisibleEmployee, isInRecordScope, requireViewer } from './access';
 import { recordAudit } from './auditTrail';
 import { today, type AuthContext, type ServiceContext } from './context';
 import { employeeName, isStale, toAttendanceEntry } from './mappers';
+import { requireWorkLocation } from './workLocationService';
 
 const EARLIEST_WORK_DATE = '1950-01-01';
 
@@ -41,6 +43,7 @@ export function attendanceToday(
     entries,
     workedMinutes: entries.reduce((total, item) => total + (item.workedMinutes ?? 0), 0),
     staleCount: own.filter((item) => isStale(item, now)).length,
+    locationRequired: db.workLocations.length > 0,
   };
 }
 
@@ -82,7 +85,7 @@ export class AttendanceService {
     return attendanceToday(db, viewer.id, this.ctx.now(), this.ctx.companyTimeZone);
   }
 
-  timeIn(auth: AuthContext): Promise<AttendanceToday> {
+  timeIn(auth: AuthContext, dto: TimeClockDTO): Promise<AttendanceToday> {
     return this.ctx.store.mutate((draft) => {
       const viewer = requireViewer(draft, auth);
       const now = this.ctx.now();
@@ -90,6 +93,7 @@ export class AttendanceService {
         (item) => item.employeeId === viewer.id && item.timeOut === null && !isStale(item, now),
       );
       if (working) throw new AppError('ALREADY_TIMED_IN');
+      requireWorkLocation(draft, dto.position);
       draft.attendance.push({
         id: randomUUID(),
         employeeId: viewer.id,
@@ -102,7 +106,7 @@ export class AttendanceService {
     });
   }
 
-  timeOut(auth: AuthContext): Promise<AttendanceToday> {
+  timeOut(auth: AuthContext, dto: TimeClockDTO): Promise<AttendanceToday> {
     return this.ctx.store.mutate((draft) => {
       const viewer = requireViewer(draft, auth);
       const now = this.ctx.now();
@@ -113,6 +117,7 @@ export class AttendanceService {
       if (!current) {
         throw new AppError(open.length > 0 ? 'ATTENDANCE_ENTRY_STALE' : 'NOT_TIMED_IN');
       }
+      requireWorkLocation(draft, dto.position);
       current.timeOut = now.toISOString();
       return attendanceToday(draft, viewer.id, now, this.ctx.companyTimeZone);
     });

@@ -25,6 +25,12 @@ async function write(content: string): Promise<void> {
 
 const VERSION = '7d9f2c1e-3b5a-4c8d-9e0f-1a2b3c4d5e6f';
 
+/** A version 4 database: no work locations. */
+function version4(extra: object = {}) {
+  const { workLocations: _workLocations, ...old } = emptyDatabase();
+  return { ...old, version: 4, ...extra };
+}
+
 /** A version 2 database: usernames, but no profile pictures. */
 function version2(emails: string[], extra: object = {}) {
   const old = version1(emails);
@@ -43,7 +49,7 @@ function version2(emails: string[], extra: object = {}) {
 function version1(emails: string[], extra: object = {}) {
   const at = '2026-12-29T02:00:00.000Z';
   return {
-    ...emptyDatabase(),
+    ...version4(),
     version: 1,
     departments: [{ id: 'd1', name: 'Engineering' }],
     employees: emails.map((email, index) => ({
@@ -138,7 +144,18 @@ describe('JsonFileDataStore', () => {
       ...version2(['secret-content@example.com'], { avatarVersion: null }),
       version: 4,
     }),
-    JSON.stringify({ ...emptyDatabase(), version: 5 }),
+    // Version 4 with work locations, version 5 without them, and a later version.
+    JSON.stringify(version4({ workLocations: [] })),
+    JSON.stringify(version4({ version: 5 })),
+    JSON.stringify(version4({ holidays: [{ extra: 'secret-content' }] })),
+    JSON.stringify({ ...emptyDatabase(), version: 6 }),
+    // A radius below the limit.
+    JSON.stringify({
+      ...emptyDatabase(),
+      workLocations: [
+        { id: 'w1', name: 'secret-content', latitude: 0, longitude: 0, radiusMeters: 49 },
+      ],
+    }),
     JSON.stringify({ ...emptyDatabase(), version: '1' }),
   ])('rejects an invalid file and leaves it untouched: %s', async (content) => {
     await write(content);
@@ -199,7 +216,8 @@ describe('version 1 upgrade', () => {
     expect(second.read()).toEqual(first.read());
     expect(first.read()).toEqual({
       ...old,
-      version: 4,
+      version: 5,
+      workLocations: [],
       departments: [{ id: 'd1', name: 'Engineering', positions: ['Staff'] }],
       employees: [
         { ...old.employees[0], username: 'ben', avatarVersion: null },
@@ -211,7 +229,7 @@ describe('version 1 upgrade', () => {
 
     await add(first, 'one');
     const saved = DatabaseSchema.parse(JSON.parse(await fs.readFile(file, 'utf8')));
-    expect(saved.version).toBe(4);
+    expect(saved.version).toBe(5);
     expect(saved.employees.map((item) => item.username)).toEqual(['ben', 'ben2']);
     expect(saved.employees.map((item) => item.avatarVersion)).toEqual([null, null]);
     expect((await JsonFileDataStore.open(file)).read()).toEqual(first.read());
@@ -228,7 +246,8 @@ describe('version 2 upgrade', () => {
     const store = await JsonFileDataStore.open(file);
     expect(store.read()).toEqual({
       ...old,
-      version: 4,
+      version: 5,
+      workLocations: [],
       departments: [{ id: 'd1', name: 'Engineering', positions: ['Staff'] }],
       employees: old.employees.map((item) => ({ ...item, avatarVersion: null })),
     });
@@ -236,7 +255,7 @@ describe('version 2 upgrade', () => {
 
     await add(store, 'one');
     const saved = DatabaseSchema.parse(JSON.parse(await fs.readFile(file, 'utf8')));
-    expect(saved.version).toBe(4);
+    expect(saved.version).toBe(5);
     expect((await JsonFileDataStore.open(file)).read()).toEqual(store.read());
   });
 
@@ -284,7 +303,7 @@ describe('version 3 upgrade', () => {
   const departments = ['one', 'several', 'none', 'empty'].map((id) => ({ id, name: id }));
 
   async function upgraded(employees: ReturnType<typeof person>[]) {
-    const content = JSON.stringify({ ...emptyDatabase(), version: 3, departments, employees });
+    const content = JSON.stringify({ ...version4(), version: 3, departments, employees });
     await write(content);
     const first = await JsonFileDataStore.open(file);
     expect((await JsonFileDataStore.open(file)).read()).toEqual(first.read());
@@ -303,7 +322,7 @@ describe('version 3 upgrade', () => {
       person('g', { position: 'TESTER', departmentId: 'several' }),
     ]);
     const db = store.read();
-    expect(db.version).toBe(4);
+    expect(db.version).toBe(5);
     expect(db.departments.map((item) => [item.id, item.positions])).toEqual([
       ['one', ['Analyst', 'tester']],
       ['several', ['TESTER']],
@@ -351,7 +370,7 @@ describe('version 3 upgrade', () => {
     expect(store.read().auditLog).toEqual([]);
 
     await add(store, 'new');
-    expect(DatabaseSchema.parse(JSON.parse(await fs.readFile(file, 'utf8'))).version).toBe(4);
+    expect(DatabaseSchema.parse(JSON.parse(await fs.readFile(file, 'utf8'))).version).toBe(5);
     expect((await JsonFileDataStore.open(file)).read()).toEqual(store.read());
   });
 
@@ -372,5 +391,27 @@ describe('version 3 upgrade', () => {
       Array.from({ length: 51 }, (_, index) => person(`p${index}`, { position: `Job ${index}` })),
     );
     expect(store.read().departments[0].positions).toHaveLength(51);
+  });
+});
+
+describe('version 4 upgrade', () => {
+  it('keeps everything, adds no work location and writes nothing until a change', async () => {
+    const old = version4({
+      departments: [{ id: 'd1', name: 'Engineering', positions: ['Staff'] }],
+      holidays: [{ id: 'h1', date: '2027-01-01', name: "New Year's Day" }],
+    });
+    const content = JSON.stringify(old);
+    await write(content);
+
+    const store = await JsonFileDataStore.open(file);
+    expect(store.read()).toEqual({ ...old, version: 5, workLocations: [] });
+    expect((await JsonFileDataStore.open(file)).read()).toEqual(store.read());
+    expect(await fs.readFile(file, 'utf8')).toBe(content);
+
+    await add(store, 'one');
+    const saved = DatabaseSchema.parse(JSON.parse(await fs.readFile(file, 'utf8')));
+    expect(saved.version).toBe(5);
+    expect(saved.holidays).toHaveLength(1);
+    expect((await JsonFileDataStore.open(file)).read()).toEqual(store.read());
   });
 });
