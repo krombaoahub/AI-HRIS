@@ -6,10 +6,12 @@ import {
   DatabaseV1Schema,
   DatabaseV2Schema,
   DatabaseV3Schema,
+  DatabaseV4Schema,
   type Database,
   type DatabaseV1,
   type DatabaseV2,
   type DatabaseV3,
+  type DatabaseV4,
 } from './dataStore';
 
 function versionOf(json: unknown): unknown {
@@ -58,7 +60,7 @@ function addAvatarVersions(old: DatabaseV2): DatabaseV3 {
  * winning, and then the automatic manager is applied. `updatedAt` and the audit log
  * stay as they are.
  */
-function addPositions(old: DatabaseV3): Database {
+function addPositions(old: DatabaseV3): DatabaseV4 {
   const employees = old.employees.map((employee) => ({ ...employee }));
   const departments = old.departments.map((department) => {
     const spellings = new Map<string, string>();
@@ -75,6 +77,11 @@ function addPositions(old: DatabaseV3): Database {
   return { ...old, version: 4, departments, employees };
 }
 
+/** No zone is chosen, so the server default applies as before. */
+function addSettings(old: DatabaseV4): Database {
+  return { ...old, version: 5, settings: { companyTimeZone: null } };
+}
+
 /**
  * Brings an older file to the current format, one version at a time; anything
  * else is returned as it is. Throws the `ZodError` of an invalid old file. The
@@ -85,5 +92,6 @@ export function upgrade(json: unknown): unknown {
   if (versionOf(current) === 1) current = addUsernames(DatabaseV1Schema.parse(current));
   if (versionOf(current) === 2) current = addAvatarVersions(DatabaseV2Schema.parse(current));
   if (versionOf(current) === 3) current = addPositions(DatabaseV3Schema.parse(current));
+  if (versionOf(current) === 4) current = addSettings(DatabaseV4Schema.parse(current));
   return current;
 }

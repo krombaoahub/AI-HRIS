@@ -130,9 +130,13 @@ const AuditRecordSchema = z
   })
   .strict();
 
+/** The zone name is not checked: an unknown one falls back to the default, it is not a bad file. */
+const SettingsRecordSchema = z.object({ companyTimeZone: z.string().nullable() }).strict();
+
 export const DatabaseSchema = z
   .object({
-    version: z.literal(4),
+    version: z.literal(5),
+    settings: SettingsRecordSchema,
     employees: z.array(EmployeeRecordSchema),
     sessions: z.array(SessionRecordSchema),
     departments: z.array(DepartmentRecordSchema),
@@ -147,8 +151,13 @@ export const DatabaseSchema = z
 
 /* Older formats, read only to upgrade them. */
 
+/** Before settings. */
+export const DatabaseV4Schema = DatabaseSchema.omit({ settings: true }).extend({
+  version: z.literal(4),
+});
+
 /** Before department positions. */
-export const DatabaseV3Schema = DatabaseSchema.extend({
+export const DatabaseV3Schema = DatabaseV4Schema.extend({
   version: z.literal(3),
   departments: z.array(DepartmentRecordSchema.omit({ positions: true })),
 });
@@ -169,6 +178,7 @@ export type Database = z.infer<typeof DatabaseSchema>;
 export type DatabaseV1 = z.infer<typeof DatabaseV1Schema>;
 export type DatabaseV2 = z.infer<typeof DatabaseV2Schema>;
 export type DatabaseV3 = z.infer<typeof DatabaseV3Schema>;
+export type DatabaseV4 = z.infer<typeof DatabaseV4Schema>;
 export type EmployeeRecord = z.infer<typeof EmployeeRecordSchema>;
 export type SessionRecord = z.infer<typeof SessionRecordSchema>;
 export type DepartmentRecord = z.infer<typeof DepartmentRecordSchema>;
@@ -189,7 +199,8 @@ export interface DataStore {
 
 export function emptyDatabase(): Database {
   return {
-    version: 4,
+    version: 5,
+    settings: { companyTimeZone: null },
     employees: [],
     sessions: [],
     departments: [],

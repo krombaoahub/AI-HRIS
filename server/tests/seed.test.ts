@@ -8,7 +8,7 @@ import { DEMO_PASSWORD, seedDatabase } from '../src/services/seedService';
 import request from 'supertest';
 
 const options = (at: string) => ({
-  companyTimeZone: 'Asia/Manila',
+  defaultTimeZone: 'Asia/Manila',
   nodeEnv: undefined,
   force: false,
   scryptCost: 1024,
@@ -88,7 +88,7 @@ describe('seed', () => {
     const at = '2026-12-29T02:00:00.000Z';
     const app = createApp({
       store: await seeded(at),
-      companyTimeZone: 'Asia/Manila',
+      defaultTimeZone: 'Asia/Manila',
       scryptCost: 1024,
       now: () => new Date(at),
     });
@@ -145,6 +145,19 @@ describe('seed', () => {
     expect(log).toHaveBeenCalledTimes(1);
     remove.mockRestore();
     log.mockRestore();
+  });
+
+  it('resets the time zone setting with --force and dates the data in the default', async () => {
+    // The 29th in Manila, still the 28th in Denver.
+    const at = '2026-12-29T02:00:00.000Z';
+    const store = await seeded(at);
+    await store.mutate((draft) => void (draft.settings.companyTimeZone = 'America/Denver'));
+    await seedDatabase(store, { ...options(at), force: true });
+    const db = store.read();
+    expect(db.settings).toEqual({ companyTimeZone: null });
+    // Attendance starts at 09:00 in the default zone.
+    expect(db.attendance.every((item) => item.timeIn.endsWith('T01:00:00.000Z'))).toBe(true);
+    expect(db.attendance.map((item) => item.workDate).sort().pop()).toBe('2026-12-28');
   });
 
   it('refuses a used data file unless forced, and always in production', async () => {

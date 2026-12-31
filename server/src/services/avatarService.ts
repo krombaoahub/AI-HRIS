@@ -4,7 +4,13 @@ import type { Database, EmployeeRecord } from '../repositories/dataStore';
 import { AppError } from '../utils/appError';
 import { findVisibleEmployee, requireViewer } from './access';
 import { recordAudit } from './auditTrail';
-import { timestamp, today, type AuthContext, type ServiceContext } from './context';
+import {
+  companyTimeZone,
+  timestamp,
+  today,
+  type AuthContext,
+  type ServiceContext,
+} from './context';
 import { toCurrentUser } from './mappers';
 
 /** By the bytes alone: start of image, and an end marker so that it is not cut off. */
@@ -91,7 +97,8 @@ export class AvatarService {
   }
 
   private currentUser(db: Readonly<Database>, viewer: EmployeeRecord): CurrentUser {
-    return toCurrentUser(db, viewer, this.ctx.companyTimeZone, today(this.ctx));
+    const zone = companyTimeZone(db, this.ctx.defaultTimeZone);
+    return toCurrentUser(db, viewer, zone, today(this.ctx, db));
   }
 
   /** A picture no record names. Failing to delete it must not change the response. */

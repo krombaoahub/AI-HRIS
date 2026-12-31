@@ -7,7 +7,7 @@ import { buildSeedDatabase } from './seedData';
 export const DEMO_PASSWORD = 'DemoPass123!';
 
 interface SeedOptions {
-  companyTimeZone: string;
+  defaultTimeZone: string;
   nodeEnv: string | undefined;
   force: boolean;
   now?: () => Date;
@@ -30,8 +30,9 @@ export async function seedDatabase(store: DataStore, options: SeedOptions): Prom
   const now = (options.now ?? (() => new Date()))();
   const data = buildSeedDatabase(
     now,
-    dateInTimeZone(now, options.companyTimeZone),
-    options.companyTimeZone,
+    // The seed resets the settings, so the default is the zone in use afterwards.
+    dateInTimeZone(now, options.defaultTimeZone),
+    options.defaultTimeZone,
     await hashPassword(DEMO_PASSWORD, options.scryptCost),
   );
   const replaced = await store.mutate((draft) => {

@@ -14,7 +14,7 @@ import { AppError } from '../utils/appError';
 import { compareText } from '../utils/sort';
 import { findVisibleEmployee, isInRecordScope, requireViewer } from './access';
 import { recordAudit } from './auditTrail';
-import { today, type AuthContext, type ServiceContext } from './context';
+import { companyTimeZone, type AuthContext, type ServiceContext } from './context';
 import { employeeName, isStale, toAttendanceEntry } from './mappers';
 
 const EARLIEST_WORK_DATE = '1950-01-01';
@@ -79,7 +79,8 @@ export class AttendanceService {
   today(auth: AuthContext): AttendanceToday {
     const db = this.ctx.store.read();
     const viewer = requireViewer(db, auth);
-    return attendanceToday(db, viewer.id, this.ctx.now(), this.ctx.companyTimeZone);
+    const zone = companyTimeZone(db, this.ctx.defaultTimeZone);
+    return attendanceToday(db, viewer.id, this.ctx.now(), zone);
   }
 
   timeIn(auth: AuthContext): Promise<AttendanceToday> {
@@ -90,15 +91,16 @@ export class AttendanceService {
         (item) => item.employeeId === viewer.id && item.timeOut === null && !isStale(item, now),
       );
       if (working) throw new AppError('ALREADY_TIMED_IN');
+      const zone = companyTimeZone(draft, this.ctx.defaultTimeZone);
       draft.attendance.push({
         id: randomUUID(),
         employeeId: viewer.id,
-        workDate: today(this.ctx),
+        workDate: dateInTimeZone(now, zone),
         timeIn: now.toISOString(),
         timeOut: null,
         correction: null,
       });
-      return attendanceToday(draft, viewer.id, now, this.ctx.companyTimeZone);
+      return attendanceToday(draft, viewer.id, now, zone);
     });
   }
 
@@ -114,7 +116,8 @@ export class AttendanceService {
         throw new AppError(open.length > 0 ? 'ATTENDANCE_ENTRY_STALE' : 'NOT_TIMED_IN');
       }
       current.timeOut = now.toISOString();
-      return attendanceToday(draft, viewer.id, now, this.ctx.companyTimeZone);
+      const zone = companyTimeZone(draft, this.ctx.defaultTimeZone);
+      return attendanceToday(draft, viewer.id, now, zone);
     });
   }
 
@@ -154,7 +157,10 @@ export class AttendanceService {
       const entry: AttendanceRecord = {
         id: randomUUID(),
         employeeId: employee.id,
-        workDate: dateInTimeZone(new Date(dto.timeIn), this.ctx.companyTimeZone),
+        workDate: dateInTimeZone(
+          new Date(dto.timeIn),
+          companyTimeZone(draft, this.ctx.defaultTimeZone),
+        ),
         timeIn: dto.timeIn,
         timeOut: dto.timeOut,
         correction: { byId: viewer.id, at: now.toISOString(), reason: dto.reason },
@@ -186,7 +192,8 @@ export class AttendanceService {
       const now = this.ctx.now();
       if (dto.timeIn !== undefined) {
         entry.timeIn = dto.timeIn;
-        entry.workDate = dateInTimeZone(new Date(dto.timeIn), this.ctx.companyTimeZone);
+        const zone = companyTimeZone(draft, this.ctx.defaultTimeZone);
+        entry.workDate = dateInTimeZone(new Date(dto.timeIn), zone);
       }
       if (dto.timeOut !== undefined) entry.timeOut = dto.timeOut;
       entry.correction = { byId: viewer.id, at: now.toISOString(), reason: dto.reason };

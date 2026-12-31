@@ -298,7 +298,7 @@ describe('first admin and configuration', () => {
     username: 'root',
     password: 'Bootstrap-Pass-1',
   };
-  const options = { admin, companyTimeZone: 'Asia/Manila', scryptCost: COST };
+  const options = { admin, defaultTimeZone: 'Asia/Manila', scryptCost: COST };
 
   it('creates one only when there is no active admin', async () => {
     const store = new MemoryDataStore(emptyDatabase());
@@ -308,6 +308,18 @@ describe('first admin and configuration', () => {
     expect(store.read().employees).toHaveLength(1);
     expect(store.read().employees[0]).toMatchObject({ role: 'admin', mustChangePassword: true });
     expect(store.read().auditLog).toEqual([]);
+  });
+
+  it.each([
+    [null, '2026-12-29'],
+    // Still the 28th in Honolulu.
+    ['Pacific/Honolulu', '2026-12-28'],
+    // A zone this server does not know falls back to the default.
+    ['Mars/Base', '2026-12-29'],
+  ])('hires on today in the stored zone %s', async (companyTimeZone, hireDate) => {
+    const store = new MemoryDataStore({ ...emptyDatabase(), settings: { companyTimeZone } });
+    await bootstrapAdmin(store, { ...options, now: () => new Date('2026-12-29T02:00:00.000Z') });
+    expect(store.read().employees[0].hireDate).toBe(hireDate);
   });
 
   it('fails when the email is taken by a non-admin', async () => {
@@ -348,13 +360,20 @@ describe('first admin and configuration', () => {
     const store = new MemoryDataStore(emptyDatabase());
     await bootstrapAdmin(store, { ...options, admin: config.bootstrapAdmin });
     expect(store.read().employees[0].username).toBe(username);
-    const app = createApp({ store, companyTimeZone: 'Asia/Manila', scryptCost: COST });
+    const app = createApp({ store, defaultTimeZone: 'Asia/Manila', scryptCost: COST });
     for (const identifier of [username, admin.email]) {
       const reply = await request(app)
         .post('/api/v1/auth/login')
         .send({ identifier, password: admin.password });
       expect(reply.status).toBe(200);
     }
+  });
+
+  it('takes the default time zone from COMPANY_TIMEZONE, else from the server', () => {
+    expect(loadConfig({ COMPANY_TIMEZONE: 'Europe/Paris' }).defaultTimeZone).toBe('Europe/Paris');
+    expect(loadConfig({}).defaultTimeZone).toBe(
+      Intl.DateTimeFormat().resolvedOptions().timeZone,
+    );
   });
 
   it('reads defaults and rejects bad values without printing them', () => {

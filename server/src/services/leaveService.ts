@@ -65,7 +65,7 @@ export class LeaveService {
         .filter((item) => isInRecordScope(viewer, item, query.scope))
         .map((item) => item.id),
     );
-    const day = today(this.ctx);
+    const day = today(this.ctx, db);
     return db.leaveRequests
       .filter(
         (item) =>
@@ -87,13 +87,13 @@ export class LeaveService {
     const db = this.ctx.store.read();
     const viewer = requireViewer(db, auth);
     const { request } = findVisibleRequest(db, viewer, id);
-    return toLeaveRequest(db, viewer, request, today(this.ctx));
+    return toLeaveRequest(db, viewer, request, today(this.ctx, db));
   }
 
   create(auth: AuthContext, dto: CreateLeaveRequestDTO): Promise<LeaveRequest> {
     return this.ctx.store.mutate((draft) => {
       const viewer = requireViewer(draft, auth);
-      const day = today(this.ctx);
+      const day = today(this.ctx, draft);
       const year = Number(dto.startDate.slice(0, 4));
       if (
         dto.startDate < addDays(day, -MAX_BACKDATE_DAYS) ||
@@ -167,7 +167,7 @@ export class LeaveService {
         request.id,
         `${status === 'approved' ? 'Approved' : 'Rejected'} ${describe(request, owner)}`,
       );
-      return toLeaveRequest(draft, viewer, request, today(this.ctx));
+      return toLeaveRequest(draft, viewer, request, today(this.ctx, draft));
     });
   }
 
@@ -178,7 +178,7 @@ export class LeaveService {
       if (owner.id !== viewer.id && !can(viewer.role, 'leave.decideAll')) {
         throw new AppError('FORBIDDEN');
       }
-      const day = today(this.ctx);
+      const day = today(this.ctx, draft);
       if (!isCancellableBy(viewer, request, day)) throw new AppError('LEAVE_NOT_CANCELLABLE');
       const at = timestamp(this.ctx);
       request.status = 'cancelled';
@@ -200,7 +200,7 @@ export class LeaveService {
     const viewer = requireViewer(db, auth);
     const employee = findVisibleEmployee(db, viewer, query.employeeId ?? viewer.id);
     if (!canSeeFull(viewer, employee)) throw new AppError('FORBIDDEN');
-    return balanceSummary(db, employee, query.year ?? Number(today(this.ctx).slice(0, 4)));
+    return balanceSummary(db, employee, query.year ?? Number(today(this.ctx, db).slice(0, 4)));
   }
 
   adjustBalance(auth: AuthContext, dto: AdjustLeaveBalanceDTO): Promise<LeaveBalanceSummary> {

@@ -25,6 +25,12 @@ async function write(content: string): Promise<void> {
 
 const VERSION = '7d9f2c1e-3b5a-4c8d-9e0f-1a2b3c4d5e6f';
 
+/** An empty database as versions 1 to 4 had it: without settings. */
+function withoutSettings() {
+  const { settings: _settings, ...rest } = emptyDatabase();
+  return rest;
+}
+
 /** A version 2 database: usernames, but no profile pictures. */
 function version2(emails: string[], extra: object = {}) {
   const old = version1(emails);
@@ -43,7 +49,7 @@ function version2(emails: string[], extra: object = {}) {
 function version1(emails: string[], extra: object = {}) {
   const at = '2026-12-29T02:00:00.000Z';
   return {
-    ...emptyDatabase(),
+    ...withoutSettings(),
     version: 1,
     departments: [{ id: 'd1', name: 'Engineering' }],
     employees: emails.map((email, index) => ({
@@ -115,6 +121,8 @@ describe('JsonFileDataStore', () => {
     '{"version":1}',
     '{"version":2}',
     '{"version":3}',
+    '{"version":4}',
+    '{"version":5}',
     JSON.stringify(version1(['secret-content@example.com'], { extra: true })),
     JSON.stringify(version1(['secret-content@example.com'], { username: 'kept' })),
     JSON.stringify(version1(['secret-content@example.com'], { avatarVersion: null })),
@@ -138,7 +146,17 @@ describe('JsonFileDataStore', () => {
       ...version2(['secret-content@example.com'], { avatarVersion: null }),
       version: 4,
     }),
-    JSON.stringify({ ...emptyDatabase(), version: 5 }),
+    // Version 4 with settings, version 5 without them, and with a zone that is not text.
+    JSON.stringify({
+      ...emptyDatabase(),
+      version: 4,
+      departments: [{ id: 'd1', name: 'secret-content', positions: [] }],
+    }),
+    JSON.stringify({ ...withoutSettings(), version: 5 }),
+    JSON.stringify({ ...emptyDatabase(), settings: { companyTimeZone: 8 } }),
+    JSON.stringify({ ...emptyDatabase(), settings: {} }),
+    JSON.stringify({ ...emptyDatabase(), settings: { companyTimeZone: null, extra: true } }),
+    JSON.stringify({ ...emptyDatabase(), version: 6 }),
     JSON.stringify({ ...emptyDatabase(), version: '1' }),
   ])('rejects an invalid file and leaves it untouched: %s', async (content) => {
     await write(content);
@@ -199,7 +217,8 @@ describe('version 1 upgrade', () => {
     expect(second.read()).toEqual(first.read());
     expect(first.read()).toEqual({
       ...old,
-      version: 4,
+      version: 5,
+      settings: { companyTimeZone: null },
       departments: [{ id: 'd1', name: 'Engineering', positions: ['Staff'] }],
       employees: [
         { ...old.employees[0], username: 'ben', avatarVersion: null },
@@ -211,7 +230,7 @@ describe('version 1 upgrade', () => {
 
     await add(first, 'one');
     const saved = DatabaseSchema.parse(JSON.parse(await fs.readFile(file, 'utf8')));
-    expect(saved.version).toBe(4);
+    expect(saved.version).toBe(5);
     expect(saved.employees.map((item) => item.username)).toEqual(['ben', 'ben2']);
     expect(saved.employees.map((item) => item.avatarVersion)).toEqual([null, null]);
     expect((await JsonFileDataStore.open(file)).read()).toEqual(first.read());
@@ -228,7 +247,8 @@ describe('version 2 upgrade', () => {
     const store = await JsonFileDataStore.open(file);
     expect(store.read()).toEqual({
       ...old,
-      version: 4,
+      version: 5,
+      settings: { companyTimeZone: null },
       departments: [{ id: 'd1', name: 'Engineering', positions: ['Staff'] }],
       employees: old.employees.map((item) => ({ ...item, avatarVersion: null })),
     });
@@ -236,7 +256,7 @@ describe('version 2 upgrade', () => {
 
     await add(store, 'one');
     const saved = DatabaseSchema.parse(JSON.parse(await fs.readFile(file, 'utf8')));
-    expect(saved.version).toBe(4);
+    expect(saved.version).toBe(5);
     expect((await JsonFileDataStore.open(file)).read()).toEqual(store.read());
   });
 
@@ -284,7 +304,7 @@ describe('version 3 upgrade', () => {
   const departments = ['one', 'several', 'none', 'empty'].map((id) => ({ id, name: id }));
 
   async function upgraded(employees: ReturnType<typeof person>[]) {
-    const content = JSON.stringify({ ...emptyDatabase(), version: 3, departments, employees });
+    const content = JSON.stringify({ ...withoutSettings(), version: 3, departments, employees });
     await write(content);
     const first = await JsonFileDataStore.open(file);
     expect((await JsonFileDataStore.open(file)).read()).toEqual(first.read());
@@ -303,7 +323,7 @@ describe('version 3 upgrade', () => {
       person('g', { position: 'TESTER', departmentId: 'several' }),
     ]);
     const db = store.read();
-    expect(db.version).toBe(4);
+    expect(db.version).toBe(5);
     expect(db.departments.map((item) => [item.id, item.positions])).toEqual([
       ['one', ['Analyst', 'tester']],
       ['several', ['TESTER']],
@@ -351,7 +371,7 @@ describe('version 3 upgrade', () => {
     expect(store.read().auditLog).toEqual([]);
 
     await add(store, 'new');
-    expect(DatabaseSchema.parse(JSON.parse(await fs.readFile(file, 'utf8'))).version).toBe(4);
+    expect(DatabaseSchema.parse(JSON.parse(await fs.readFile(file, 'utf8'))).version).toBe(5);
     expect((await JsonFileDataStore.open(file)).read()).toEqual(store.read());
   });
 
@@ -372,5 +392,59 @@ describe('version 3 upgrade', () => {
       Array.from({ length: 51 }, (_, index) => person(`p${index}`, { position: `Job ${index}` })),
     );
     expect(store.read().departments[0].positions).toHaveLength(51);
+  });
+});
+
+describe('version 4 upgrade', () => {
+  it('keeps everything, chooses no zone and writes nothing until a change', async () => {
+    const at = '2026-01-01T00:00:00.000Z';
+    const old = {
+      ...version2(['ben@example.com'], { avatarVersion: VERSION }),
+      version: 4,
+      departments: [{ id: 'd1', name: 'Engineering', positions: ['Recruiter', 'Staff'] }],
+      attendance: [
+        {
+          id: 'a1',
+          employeeId: 'e0',
+          workDate: '2026-01-01',
+          timeIn: at,
+          timeOut: null,
+          correction: null,
+        },
+      ],
+      holidays: [{ id: 'h1', date: '2026-01-01', name: "New Year's Day" }],
+    };
+    const content = JSON.stringify(old);
+    await write(content);
+
+    const store = await JsonFileDataStore.open(file);
+    expect((await JsonFileDataStore.open(file)).read()).toEqual(store.read());
+    expect(store.read()).toEqual({ ...old, version: 5, settings: { companyTimeZone: null } });
+    expect(await fs.readFile(file, 'utf8')).toBe(content);
+
+    await add(store, 'one');
+    const saved = DatabaseSchema.parse(JSON.parse(await fs.readFile(file, 'utf8')));
+    expect([saved.version, saved.settings]).toEqual([5, { companyTimeZone: null }]);
+    expect((await JsonFileDataStore.open(file)).read()).toEqual(store.read());
+  });
+});
+
+describe('time zone setting', () => {
+  it('keeps a chosen zone on reopen', async () => {
+    const store = await JsonFileDataStore.open(file);
+    await store.mutate((draft) => void (draft.settings.companyTimeZone = 'America/Denver'));
+    const reopened = await JsonFileDataStore.open(file);
+    expect(reopened.read().settings).toEqual({ companyTimeZone: 'America/Denver' });
+  });
+
+  it('opens a file with a zone name this server does not know, and keeps it', async () => {
+    const content = JSON.stringify({
+      ...emptyDatabase(),
+      settings: { companyTimeZone: 'Mars/Base' },
+    });
+    await write(content);
+    const store = await JsonFileDataStore.open(file);
+    expect(store.read().settings.companyTimeZone).toBe('Mars/Base');
+    expect(await fs.readFile(file, 'utf8')).toBe(content);
   });
 });

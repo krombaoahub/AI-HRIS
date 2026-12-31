@@ -47,7 +47,8 @@ export interface Config {
   port: number;
   host: string;
   dataFile: string;
-  companyTimeZone: string;
+  /** `COMPANY_TIMEZONE`, or else the server's own zone. A choice in Settings wins over it. */
+  defaultTimeZone: string;
   sessionTtlMs: number;
   cookieSecure: boolean;
   bootstrapAdmin: BootstrapAdmin | undefined;
@@ -82,7 +83,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     port: values.PORT,
     host: values.HOST,
     dataFile: path.resolve(process.cwd(), values.DATA_FILE),
-    companyTimeZone:
+    defaultTimeZone:
       values.COMPANY_TIMEZONE ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
     sessionTtlMs: values.SESSION_TTL_HOURS * 3_600_000,
     cookieSecure: values.COOKIE_SECURE,

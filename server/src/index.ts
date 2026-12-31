@@ -1,3 +1,4 @@
+import { isValidTimeZone } from '@app/shared';
 import { createApp } from './app';
 import { loadConfig } from './config';
 import { JsonFileDataStore } from './repositories/jsonFileDataStore';
@@ -24,10 +25,16 @@ async function main(): Promise<void> {
     fail(`Could not open the data file ${config.dataFile}: ${reason(error)}`),
   );
   await store.removeUnusedAvatars();
+  const chosenZone = store.read().settings.companyTimeZone;
+  if (chosenZone !== null && !isValidTimeZone(chosenZone)) {
+    console.warn(
+      `Warning: this server does not know the company time zone "${chosenZone}" set in Settings. Using ${config.defaultTimeZone} instead.`,
+    );
+  }
   const admin = config.bootstrapAdmin;
   const result = await bootstrapAdmin(store, {
     admin,
-    companyTimeZone: config.companyTimeZone,
+    defaultTimeZone: config.defaultTimeZone,
   });
   if (result === 'created' && admin) {
     console.log(`Created the first admin: ${admin.email} (username ${admin.username})`);
@@ -40,7 +47,7 @@ async function main(): Promise<void> {
 
   const app = createApp({
     store,
-    companyTimeZone: config.companyTimeZone,
+    defaultTimeZone: config.defaultTimeZone,
     sessionTtlMs: config.sessionTtlMs,
     cookieSecure: config.cookieSecure,
     logRequest: (line) => console.log(line),
