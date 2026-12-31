@@ -5,6 +5,7 @@ import {
   Clock,
   History,
   LayoutDashboard,
+  MapPin,
   Megaphone,
   PartyPopper,
   Plane,
@@ -28,6 +29,12 @@ const ITEMS: NavItem[] = [
   { to: '/departments', label: 'Departments', icon: Building2, permission: 'departments.manage' },
   { to: '/announcements', label: 'Announcements', icon: Megaphone },
   { to: '/holidays', label: 'Holidays', icon: PartyPopper },
+  {
+    to: '/work-locations',
+    label: 'Work locations',
+    icon: MapPin,
+    permission: 'locations.manage',
+  },
   { to: '/audit-log', label: 'Audit log', icon: History, permission: 'audit.view' },
 ];
 

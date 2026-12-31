@@ -75,4 +75,7 @@ export const AUDIT_ACTION_LABELS: Record<AuditAction, string> = {
   'announcement.created': 'Announcement created',
   'announcement.updated': 'Announcement updated',
   'announcement.deleted': 'Announcement deleted',
+  'workLocation.created': 'Work location created',
+  'workLocation.updated': 'Work location updated',
+  'workLocation.deleted': 'Work location deleted',
 };

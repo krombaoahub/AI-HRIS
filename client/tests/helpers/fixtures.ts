@@ -113,6 +113,7 @@ export function attendanceToday(changes: Partial<AttendanceToday> = {}): Attenda
     entries: [],
     workedMinutes: 0,
     staleCount: 0,
+    locationRequired: false,
     ...changes,
   });
 }

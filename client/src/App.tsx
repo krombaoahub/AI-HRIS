@@ -15,6 +15,7 @@ import { LeavePage } from '@/pages/LeavePage';
 import { LoginPage } from '@/pages/LoginPage';
 import { NotFoundPage } from '@/pages/NotFoundPage';
 import { ProfilePage } from '@/pages/ProfilePage';
+import { WorkLocationsPage } from '@/pages/WorkLocationsPage';
 
 export function App() {
   return (
@@ -33,6 +34,9 @@ export function App() {
             </Route>
             <Route path="announcements" element={<AnnouncementsPage />} />
             <Route path="holidays" element={<HolidaysPage />} />
+            <Route element={<RequirePermission permission="locations.manage" />}>
+              <Route path="work-locations" element={<WorkLocationsPage />} />
+            </Route>
             <Route element={<RequirePermission permission="audit.view" />}>
               <Route path="audit-log" element={<AuditLogPage />} />
             </Route>
