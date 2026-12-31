@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { IdSchema, REASON_MAX_LENGTH, requiredText } from './common';
 import { checkDateRange, IsoDateSchema, IsoDateTimeSchema } from './dates';
 import { ScopeSchema } from './permissions';
+import { GeoPositionSchema } from './workLocations';
 
 /** An entry still open after this long is stale: the person forgot to time out. */
 export const STALE_AFTER_HOURS = 16;
@@ -51,9 +52,15 @@ export const AttendanceTodaySchema = z
     workedMinutes: z.number().int().min(0),
     /** The viewer's stale entries of any date, which HR needs to correct. */
     staleCount: z.number().int().min(0),
+    /** Whether time in and time out need a position: at least one work location exists. */
+    locationRequired: z.boolean(),
   })
   .strict();
 export type AttendanceToday = z.infer<typeof AttendanceTodaySchema>;
+
+/** Body of time-in and time-out. `position` is needed while `locationRequired` is true. */
+export const TimeClockSchema = z.object({ position: GeoPositionSchema.optional() }).strict();
+export type TimeClockDTO = z.infer<typeof TimeClockSchema>;
 
 export const AttendanceListQuerySchema = z
   .object({

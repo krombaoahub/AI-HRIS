@@ -4,9 +4,9 @@
 > **Rules:** `@backend` and `@frontend` must match these exact endpoints, Zod schemas, and JSON shapes.
 > If this document and `shared/` disagree on a schema, `shared/` wins.
 
-**Feature:** a Human Resource Information System (HRIS) with four roles (admin, HR, manager, employee): sign-in, employee directory, own profile picture, departments, leave with approvals and balances, a role-aware calendar, announcements, holidays, time in / time out, dashboard, audit log.
+**Feature:** a Human Resource Information System (HRIS) with four roles (admin, HR, manager, employee): sign-in, employee directory, own profile picture, departments, leave with approvals and balances, a role-aware calendar, announcements, holidays, time in / time out limited to work locations, dashboard, audit log.
 
-**Out of scope:** payroll, recruitment, file uploads other than your own profile picture (so no documents, and no changing another person's picture), email, self-service password recovery, leave carry-over and proration, CORS, and serving the client from Express.
+**Out of scope:** maps and address search, work locations per person or department, proof of where somebody is (section 3, "Work locations"), payroll, recruitment, file uploads other than your own profile picture (so no documents, and no changing another person's picture), email, self-service password recovery, leave carry-over and proration, CORS, and serving the client from Express.
 
 ---
 
@@ -83,6 +83,8 @@ Every code other than `VALIDATION_ERROR` has an empty `details` array and the fi
 | Login throttle | in memory, 5 failures within 15 minutes, counted from the first failure; details below. The same limit applies to `change-password`, per employee. Cap the map at 10,000 keys, dropping expired and then oldest ones |
 | Login failure | unknown email, unknown username, wrong password and deactivated account give the same `INVALID_CREDENTIALS`. Without a usable account, still run scrypt against a dummy hash |
 | Secrets | hashes, tokens and passwords never appear in responses, logs or the audit log. Only the theme choice (`hris-theme`) is kept in `localStorage` |
+| Position of a person | used for one check while timing in or out, then dropped. Never stored, logged, put in an error or the audit log, or returned, neither the coordinates nor the distance |
+| Work locations | names, coordinates and radii only for `locations.manage`. Everyone else learns only whether a position is needed (`locationRequired`) and whether theirs was accepted |
 
 **Login by email or username.** `identifier` is trimmed and lower-cased by `LoginSchema`, then compared with both `email` and `username`. Usernames never contain "@" and emails always do, so at most one employee matches. Each attempt uses two counters, both per IP:
 
@@ -105,6 +107,7 @@ hris/
     index.ts                   re-exports everything below
     errors.ts  common.ts  dates.ts  permissions.ts  auth.ts  avatar.ts  employees.ts  departments.ts
     leave.ts  attendance.ts  holidays.ts  announcements.ts  calendar.ts  dashboard.ts  audit.ts
+    workLocations.ts
   server/
     package.json  package-lock.json  .npmrc  .gitignore
     tsconfig.json  tsconfig.build.json  vitest.config.ts
@@ -132,6 +135,7 @@ hris/
       main.tsx  App.tsx  styles.css  labels.ts
       lib/utils.ts             cn()
       lib/avatarImage.ts       crops and resizes a chosen picture; the only file that uses a canvas
+      lib/geolocation.ts       asks the browser for the position; the only file that uses navigator.geolocation
       api/http.ts              request wrapper, ApiRequestError
       api/*.ts                 one file per resource, one function per endpoint
       auth/                    AuthProvider, useAuth, route guards
@@ -243,6 +247,7 @@ All ids are UUID v4, set by the server. Text limits are in the shared input sche
 | `leaveAdjustments` | `id, employeeId, year, type, days, reason, byId, at` |
 | `attendance` | `id, employeeId, workDate, timeIn, timeOut?, correction?` where `correction` is `{ byId, at, reason }` |
 | `holidays` | `id, date` (unique)`, name` |
+| `workLocations` | `id, name` (unique, ignoring case)`, latitude, longitude, radiusMeters` |
 | `announcements` | `id, title, body, audience, startDate?, endDate?, authorId, createdAt, updatedAt` |
 | `auditLog` | `id, at, actorId, actorName, action, targetId, summary` |
 
@@ -266,6 +271,7 @@ Defined once in `shared/src/permissions.ts`. The server enforces it; the client 
 | `employees.manage`: hr, manager and employee accounts (`canManageRole`) | | | yes | yes |
 | `employees.manageAdmins`: admin accounts, granting admin | | | | yes |
 | `departments.manage` (names and positions), `holidays.manage` | | | yes | yes |
+| `locations.manage`: see and change work locations | | | yes | yes |
 | `audit.view` | | | | yes |
 | Calendar scopes (`calendarScopesFor`) | mine, team | mine, team | all | all |
 | Leave and attendance scopes (`recordScopesFor`) | mine | mine, team | all | all |
@@ -385,6 +391,28 @@ A conflicting value is refused rather than overridden, so that the user never se
 - `state`: `working` if there is a non-stale open entry; else `finished` if a closed entry has `workDate` today; else `not_started`.
 - **Corrections** (hr, admin; never your own, `SELF_ACTION_FORBIDDEN`): `timeOut` after `timeIn`, at most `MAX_ENTRY_HOURS` apart, and nothing in the future, else `ATTENDANCE_TIME_INVALID`. No overlap with the person's other entries, else `ATTENDANCE_OVERLAP`; treat an open entry as ending now, or at its own `timeIn` if stale. Touching ends do not overlap. A new `timeIn` recomputes `workDate`. Only the latest correction is kept on the entry; the audit log has them all.
 
+### Work locations
+
+A work location is a circle: a point and a radius of `MIN_LOCATION_RADIUS_METERS` (50) to `MAX_LOCATION_RADIUS_METERS` (5000) meters. All of them apply to the whole company, and being inside any one is enough.
+
+- **The check applies** to time in and time out, for every role including hr and admin, as soon as one work location exists. `locationRequired` in `AttendanceToday` says so; it does not depend on `state`. With none, people time in and out from anywhere, so an upgrade locks nobody out, and a position sent anyway is validated by the schema and otherwise ignored.
+- **Corrections** (POST and PATCH `/attendance`) are never checked. They are also the way out for someone who cannot get a position.
+- **The server decides**, inside the same `mutate` as the change and from the draft's work locations. Order, stopping at the first failure:
+
+| Step | Check | Error |
+|---|---|---|
+| 1 | the situations in the table of "Attendance rules" | `ALREADY_TIMED_IN`, `NOT_TIMED_IN`, `ATTENDANCE_ENTRY_STALE` |
+| 2 | no work location exists | none: accepted, skip the rest |
+| 3 | `position` is present | 409 `LOCATION_REQUIRED` |
+| 4 | `accuracyMeters <= MAX_POSITION_ACCURACY_METERS` (200) | 409 `LOCATION_INACCURATE` |
+| 5 | `isInsideWorkLocation(position, workLocations)` | 409 `OUTSIDE_WORK_LOCATION` |
+
+- **Inside** means `distanceMeters <= radiusMeters`, the great-circle distance between the points. The accuracy does not extend the radius, so managers should choose a radius that allows for some inaccuracy; 100 m or more is sensible.
+- A failed check changes nothing and writes no audit entry. The errors have their fixed messages, without a location name, coordinates or a distance.
+- Adding the first work location, or changing or deleting any, applies from the next time in or time out. Somebody already timed in then needs to be inside to time out.
+
+**Limits.** The position comes from the browser and can be faked, with developer tools or an app that simulates a location, so the check deters rather than proves. Someone who sends made-up positions can also find out roughly where an area is. Browsers give a position only over HTTPS or on `localhost` (section 10), and computers without GPS or Wi-Fi are often too inaccurate.
+
 ### Calendar rules
 
 First select people by scope, then redact each request for the viewer. The same rules feed `outToday` on the dashboard.
@@ -417,7 +445,7 @@ First select people by scope, then redact each request for the viewer. The same 
 Profile pictures are the one exception; they are separate files, described below.
 
 ```json
-{ "version": 4, "employees": [], "sessions": [], "departments": [], "leaveRequests": [], "leaveAdjustments": [], "attendance": [], "holidays": [], "announcements": [], "auditLog": [] }
+{ "version": 5, "employees": [], "sessions": [], "departments": [], "leaveRequests": [], "leaveAdjustments": [], "attendance": [], "holidays": [], "workLocations": [], "announcements": [], "auditLog": [] }
 ```
 
 `JsonFileDataStore` is used by the running server, `MemoryDataStore` by API tests. Both serialize `mutate`.
@@ -431,16 +459,17 @@ Profile pictures are the one exception; they are separate files, described below
 - A service that finds nothing to change should not call `mutate`.
 - The audit log keeps the newest 10,000 entries. Only one server process may use a data file.
 
-**Upgrade from older versions.** Version 2 added `username` to `employees`, validated with `UsernameSchema`. Version 3 added `avatarVersion`, validated with `IdSchema.nullable()`. Version 4 adds `positions` to `departments`, validated as an array of strings. In `open`, after parsing the JSON:
+**Upgrade from older versions.** Version 2 added `username` to `employees`, validated with `UsernameSchema`. Version 3 added `avatarVersion`, validated with `IdSchema.nullable()`. Version 4 added `positions` to `departments`, validated as an array of strings. Version 5 adds the collection `workLocations`, whose numbers are validated with `LatitudeSchema`, `LongitudeSchema` and `LocationRadiusSchema`. In `open`, after parsing the JSON:
 
 | `version` | Validate with | Then |
 |---|---|---|
 | 1 | the version 2 schema with `version: 1` and employees without `username` | add the usernames, set `version` to 2 and continue as version 2 |
 | 2 | the version 3 schema with `version: 2` and employees without `avatarVersion` | add `avatarVersion: null` to every employee, set `version` to 3 and continue as version 3 |
-| 3 | the current schema with `version: 3` and departments without `positions` | add the positions and apply the automatic manager, as below; set `version` to 4 and validate with the current schema |
-| anything else | the current schema, which accepts only `version` 4 | |
+| 3 | the version 4 schema with `version: 3` and departments without `positions` | add the positions and apply the automatic manager, as below; set `version` to 4 and continue as version 4 |
+| 4 | the current schema with `version: 4` and without `workLocations` | add `workLocations: []`, set `version` to 5 and validate with the current schema |
+| anything else | the current schema, which accepts only `version` 5 | |
 
-Everything else in the file is kept as it is. A failure in any case is an invalid file, as above. `open` itself never writes: the upgraded data is saved by the first change, such as the first login. Until then every start derives the same data from the same file. A server older than this version refuses a version 4 file.
+Everything else in the file is kept as it is. A failure in any case is an invalid file, as above. `open` itself never writes: the upgraded data is saved by the first change, such as the first login. Until then every start derives the same data from the same file. A server older than this version refuses a version 5 file.
 
 For version 1, derive the usernames in the order of the `employees` array, inactive ones included:
 
@@ -500,7 +529,8 @@ The code is in `shared/src/`. Types are inferred from the schemas and share thei
 | `employees.ts` | `BasicEmployeeSchema`, `FullEmployeeSchema`, `EmployeeSchema` (union on `access`), `EmployeeStatusSchema`, `CreateEmployeeSchema`, `UpdateEmployeeSchema`, `ResetPasswordSchema`, `UpdateProfileSchema`, `EmployeeListQuerySchema`, `EmailSchema`, `UsernameSchema`, `PasswordSchema`, `PhoneSchema` | `managerRule`, types `ManagerRule` and `ManagerCandidate`, password and username length limits |
 | `departments.ts` | `DepartmentSchema`, `DepartmentInputSchema`, `PositionSchema`, `PositionsSchema` | `MAX_DEPARTMENT_POSITIONS` |
 | `leave.ts` | `LeaveRequestSchema`, `CreateLeaveRequestSchema`, `DecideLeaveRequestSchema`, `LeaveListQuerySchema`, `LeaveBalanceSchema`, `LeaveBalanceSummarySchema`, `LeaveBalanceQuerySchema`, `AdjustLeaveBalanceSchema`, `LeaveTypeSchema`, `BalanceLeaveTypeSchema`, `LeaveStatusSchema`, `DayPartSchema` | `YEARLY_ENTITLEMENT`, `MAX_BACKDATE_DAYS`, `hasBalance`, `countLeaveDays`, `leaveConflicts` |
-| `attendance.ts` | `AttendanceEntrySchema`, `AttendanceTodaySchema`, `AttendanceStateSchema`, `AttendanceListQuerySchema`, `CreateAttendanceEntrySchema`, `CorrectAttendanceEntrySchema` | `STALE_AFTER_HOURS`, `MAX_ENTRY_HOURS` |
+| `attendance.ts` | `AttendanceEntrySchema`, `AttendanceTodaySchema`, `AttendanceStateSchema`, `AttendanceListQuerySchema`, `CreateAttendanceEntrySchema`, `CorrectAttendanceEntrySchema`, `TimeClockSchema` (type `TimeClockDTO`) | `STALE_AFTER_HOURS`, `MAX_ENTRY_HOURS` |
+| `workLocations.ts` | `WorkLocationSchema`, `WorkLocationInputSchema`, `GeoPositionSchema`, `LatitudeSchema`, `LongitudeSchema`, `LocationRadiusSchema` | `distanceMeters`, `isInsideWorkLocation`, type `Coordinates`, `MIN_LOCATION_RADIUS_METERS`, `MAX_LOCATION_RADIUS_METERS`, `MAX_POSITION_ACCURACY_METERS` |
 | `holidays.ts` | `HolidaySchema`, `HolidayInputSchema`, `HolidayListQuerySchema` | |
 | `announcements.ts` | `AnnouncementSchema`, `AnnouncementInputSchema`, `AudienceSchema` | `isAddressedTo`, `canUseAudience` |
 | `calendar.ts` | `CalendarSchema`, `CalendarItemSchema` (union on `kind`) and its four members, `CalendarQuerySchema` | |
@@ -521,6 +551,8 @@ function managerRule(
 ```
 
 The server passes `EmployeeRecord`s and the client `FullEmployee`s; both have the needed fields.
+
+`PositionSchema` is a job title; a place on the map is a `GeoPositionSchema`.
 
 Do not redeclare any of these in `client/` or `server/`.
 
@@ -790,13 +822,13 @@ Seen by an employee whose colleague is on vacation:
 
 For Ben's manager the first item is instead `kind: "leave"` with `requestId`, `departmentName`, `type`, `status`, `days` and `reason`.
 
-### 5.6 Attendance
+### 5.6 Attendance and work locations
 
 | Method and path | Permission | Body or query | Success | Errors |
 |---|---|---|---|---|
 | GET `/attendance/today` | - | | 200 `AttendanceToday` | |
-| POST `/attendance/time-in` | - | `{}` | 200 `AttendanceToday` | 409 `ALREADY_TIMED_IN` |
-| POST `/attendance/time-out` | - | `{}` | 200 `AttendanceToday` | 409 `NOT_TIMED_IN`, `ATTENDANCE_ENTRY_STALE` |
+| POST `/attendance/time-in` | - | `TimeClockSchema` | 200 `AttendanceToday` | 409 `ALREADY_TIMED_IN`, then the location errors below |
+| POST `/attendance/time-out` | - | `TimeClockSchema` | 200 `AttendanceToday` | 409 `NOT_TIMED_IN`, `ATTENDANCE_ENTRY_STALE`, then the location errors below |
 | GET `/attendance` | - | `AttendanceListQuerySchema` | 200 `AttendanceEntry[]` | 403 for a scope not in `recordScopesFor(role)` |
 | POST `/attendance` | `attendance.correct` | `CreateAttendanceEntrySchema` | 201 `AttendanceEntry` | 404 `EMPLOYEE_NOT_FOUND`, 403, 409 |
 | PATCH `/attendance/:id` | `attendance.correct` | `CorrectAttendanceEntrySchema` | 200 `AttendanceEntry` | 404, 403, 409 |
@@ -823,12 +855,39 @@ For Ben's manager the first item is instead `kind: "leave"` with `requestId`, `d
     },
     "entries": ["the same entry"],
     "workedMinutes": 0,
-    "staleCount": 0
+    "staleCount": 0,
+    "locationRequired": true
   }
 }
 ```
 
 (`entries` holds full entry objects; shortened here.)
+
+**Body of time in and time out.** `position` is optional in the schema, and `{}` is a complete body while `locationRequired` is false:
+
+```json
+{ "position": { "latitude": 14.5547, "longitude": 121.0244, "accuracyMeters": 18.5 } }
+```
+
+- All three fields of `position` are required, and unknown keys are rejected. A malformed position gives 400 with a field such as `position.latitude`, before any other check, also when no work location exists.
+- Location errors, in this order: 409 `LOCATION_REQUIRED`, `LOCATION_INACCURATE`, `OUTSIDE_WORK_LOCATION` (section 3, "Work locations"). Like every 409 of these endpoints, they tell the client to reload its card.
+
+**Work locations.** All four endpoints need the permission, the list too:
+
+| Method and path | Permission | Body | Success | Errors |
+|---|---|---|---|---|
+| GET `/work-locations` | `locations.manage` | | 200 `WorkLocation[]`, by name | |
+| POST `/work-locations` | `locations.manage` | `WorkLocationInputSchema` | 201 `WorkLocation` | 409 `WORK_LOCATION_NAME_TAKEN` |
+| PUT `/work-locations/:id` | `locations.manage` | `WorkLocationInputSchema` | 200 `WorkLocation` | 404 `WORK_LOCATION_NOT_FOUND`, 409 `WORK_LOCATION_NAME_TAKEN` |
+| DELETE `/work-locations/:id` | `locations.manage` | | 204 | 404 `WORK_LOCATION_NOT_FOUND` |
+
+```json
+{ "name": "Head office", "latitude": 14.5547, "longitude": 121.0244, "radiusMeters": 150 }
+```
+
+- `WorkLocation` is the same with `id`. All fields are numbers, not strings, and `radiusMeters` is whole.
+- PUT replaces all fields. One with the stored values returns 200 without `mutate` or an audit entry. A new spelling of its own name is not a conflict.
+- Deleting the last one switches the check off.
 
 ### 5.7 Holidays and announcements
 
@@ -906,6 +965,8 @@ Every action in `AuditActionSchema` is written when it succeeds. A PATCH that ch
 
 The lists are sorted ignoring case. A changed spelling appears as one added and one removed.
 
+**Work locations.** `workLocation.created`: `Added work location Head office`. `workLocation.updated`: the new name and the changed fields in the order of the schema, without their values: `Updated work location Head office: name, radiusMeters`. `workLocation.deleted`: `Deleted work location Head office`. Time in and time out write no audit entry, whether accepted or refused.
+
 ---
 
 ## 6. Frontend Component & State Plan
@@ -926,6 +987,7 @@ The lists are sorted ignoring case. A changed spelling appears as one added and 
 | `/departments` | "Departments" | `departments.manage` | list and CRUD |
 | `/announcements` | "Announcements" | - | list; CRUD by `canManage` |
 | `/holidays` | "Holidays" | - | list by year; CRUD |
+| `/work-locations` | "Work locations" (icon `MapPin`) | `locations.manage` | list and CRUD |
 | `/audit-log` | "Audit log" | `audit.view` | table, action filter, paging |
 | `/profile` | "My profile" (in the user area) | - | own record, recent leave, balances, colleagues; `?view=account`: profile picture, phone, change password |
 
@@ -1013,6 +1075,30 @@ Labels in `labels.ts`: roles "Admin", "HR", "Manager", "Employee"; leave types "
 
 **Time card** (dashboard and attendance): region `aria-label="Time in and out"` with the state label, today's worked time as "7 h 30 min", and since when. One button: "Time in" unless `state` is `working`, then "Time out". If `staleCount > 0`: "You have an entry without a time out. Ask HR to correct it." On a 409, reload and show the message. The card may tick a clock, computed from `serverTime` plus elapsed time.
 
+With `locationRequired`, the button first asks the browser for the position:
+
+| Element | Requirement |
+|---|---|
+| Hint | beside or below the button: "Your location is checked when you time in or out. It is not saved." |
+| `locationRequired` false | send `{}` and never ask the browser |
+| Pressing the button | `currentPosition()`, then the POST with its result. Never ask before the button is pressed, and ask anew every time; do not keep the position in state |
+| Pending | from the press until the response: button disabled. While waiting for the position, "Checking your location. Allow access if your browser asks." in the card's `role="status"` element |
+| No position | the message of the `GeolocationError` in the card's `Alert`; no POST. Reload the card, because the last work location may have been deleted meanwhile; keep the message |
+| Any 409, including `LOCATION_REQUIRED` | the rule above. If a work location was just added, the reloaded card has `locationRequired: true` and the next press asks the browser |
+| The card is gone before the position arrives (navigation, sign-out) | send nothing |
+
+The client shows neither a distance nor a guess whether the person is inside; the server decides.
+
+**`lib/geolocation.ts`** exports `currentPosition(): Promise<GeoPosition>` and `class GeolocationError extends Error`, whose message is shown to the user. No other module touches `navigator.geolocation`, so page tests mock this one. `useSubmit` replaces the message of unknown errors, so the callers must handle `GeolocationError` themselves. It calls `getCurrentPosition` with `{ enableHighAccuracy: true, maximumAge: 0, timeout: 20000 }` and takes `latitude`, `longitude` and `accuracy` (as `accuracyMeters`) from `coords`, and nothing else.
+
+| Situation | Message |
+|---|---|
+| `window.isSecureContext === false` (check first) | "Your browser shares your location only over a secure connection. Open this site with an https address, or ask your administrator." |
+| no `navigator.geolocation` | "This browser cannot share your location. Try another browser." |
+| error code 1, permission denied | "Location access is blocked. Allow it for this site in your browser and device settings, then try again." |
+| error code 2, unavailable, or any other | "Your location could not be found. Turn on location services, Wi-Fi or GPS and try again." |
+| error code 3, timeout | "Finding your location took too long. Move near a window or outside and try again." |
+
 **Dashboard.** Regions labelled "Leave balances", "Out today" (empty: "Nobody is out today."), "Upcoming holidays", "Announcements", and where not null "Pending approvals" (count, link "Review requests" to `/leave?tab=approvals`) and "Headcount".
 
 **Calendar.**
@@ -1097,6 +1183,24 @@ The three dependent fields of the employee dialog. Hints are linked to their con
 
 **Departments, holidays, announcements.** "Add department", "Add holiday", "Add announcement"; row buttons "Edit" and "Delete"; the delete confirmation is titled "Delete department?", "Delete holiday?" or "Delete announcement?" with "Delete" and "Cancel". Announcement fields: "Title", "Message", "Audience" ("Everyone", "Departments", "Roles") with checkbox groups, "Start date", "End date" (optional). With only `announcements.manageDepartment` the audience is fixed to the own department and shown as text; without a department, "Add announcement" is hidden. Empty: "No departments yet.", "No holidays for this year.", "No announcements."
 
+**Work locations.** Modelled on Holidays, without the year:
+
+| Element | Requirement |
+|---|---|
+| Explanation | below the heading, always: "People can time in and time out only inside one of these areas. Without any work location, they can do so from anywhere." and "Phones and other computers can share their location only when this site is opened over HTTPS." |
+| Table | columns "Name", "Latitude", "Longitude", "Radius" (`150 m`) and the row buttons "Edit" and "Delete". Empty: "No work locations yet. People can time in and time out from anywhere." |
+| Dialogs | "Add work location" (button of the same name) and "Edit work location": "Name", "Latitude", "Longitude", "Radius in meters", "Save". The three numbers are `type="number"` with `step="any"`; an empty box is a missing value, not zero. A new one starts with radius 100 |
+| "Use my current location" | `type="button"` in the dialog, before "Latitude". Calls `currentPosition()` and fills both coordinates, rounded to 6 decimals, leaving name and radius. Sends nothing; the user still saves |
+| While locating | that button and "Save" disabled, "Finding your location..." in a `role="status"` element inside the dialog. Closing the dialog drops the result |
+| Located | the same element: "Coordinates filled in, accurate to about 18 m." (rounded up) |
+| Not accurate enough | above `MAX_POSITION_ACCURACY_METERS`: fill in nothing and show "Your location is accurate only to about 3000 m. Try again on a phone or near a window, or enter the coordinates yourself." in an `Alert` inside the dialog, because a wrong centre would lock people out |
+| No position | the message of the `GeolocationError` in the same `Alert`; the fields stay and can be typed |
+| `WORK_LOCATION_NAME_TAKEN` | the message in the `Alert`; the dialog stays open with its values |
+| Delete | "Delete work location?", description `<name> will be removed.`; when it is the only one, also "People will then be able to time in and time out from anywhere." Buttons "Delete" and "Cancel" |
+| Status texts | "Work location added.", "Work location updated.", "Work location deleted." |
+
+The audit log's action filter gets the labels "Work location created", "Work location updated" and "Work location deleted".
+
 **Profile.** A decorative banner across the page, the `xl` picture overlapping it, and the own name as `h1`. Below the name: the link "Manage your account", then a card with the own record, read-only, in the groups "About" and "Contact" (including "Username"). Beside it, or below it on narrow screens, three regions that load independently:
 
 | Region | Content |
@@ -1146,7 +1250,9 @@ Drawing also drops the metadata of the original, such as the place where a photo
 - [ ] hr and admin can add and remove positions in the department dialog, and a position somebody holds cannot be removed
 - [ ] In the employee dialog a department is chosen first, "Position" offers only its positions, and the manager is filled in and locked when the department has exactly one
 - [ ] After every change, each active person with role `employee` in a department with exactly one manager reports to that manager
-- [ ] Version 1, 2 and 3 data files open with all their data, with positions for every department that has employees; users of a version 1 file can sign in with their email and with the derived username
+- [ ] With at least one work location, nobody of any role can time in or out from outside every area, without a position or with one that is too inaccurate; with none, everybody can from anywhere
+- [ ] hr and admin can manage work locations, and nobody else can see them; no person's position is stored, logged or returned
+- [ ] Version 1, 2, 3 and 4 data files open with all their data, with positions for every department that has employees; users of a version 1 file can sign in with their email and with the derived username
 - [ ] Every role can upload, change and remove their own profile picture, and nobody can change another person's
 - [ ] The new picture appears on My profile and in the sidebar without a page reload, and in the directory and details of other people when they next load them
 - [ ] A picture is served only to a signed-in viewer who may see the person, also when the browser already has a copy; no JSON response or audit entry contains image data
@@ -1162,8 +1268,8 @@ Split tests into independent files; Vitest runs them in parallel. API tests use 
 
 `server/tests/authorization.test.ts`, table-driven:
 
-- Every endpoint, including the three for pictures, without a cookie returns 401. Every endpoint with a permission returns 403 to each role lacking it, before validating the body.
-- **Privilege escalation:** hr cannot edit, deactivate, reactivate or reset an admin, create one, or promote anyone (including themselves) to admin. Nobody changes their own role or deactivates themselves. A manager cannot use any employee, department, holiday, balance or correction endpoint. Two admins deactivating each other at the same time leave one active.
+- Every endpoint, including the three for pictures and the four for work locations, without a cookie returns 401. Every endpoint with a permission returns 403 to each role lacking it, before validating the body.
+- **Privilege escalation:** hr cannot edit, deactivate, reactivate or reset an admin, create one, or promote anyone (including themselves) to admin. Nobody changes their own role or deactivates themselves. A manager cannot use any employee, department, holiday, work location, balance or correction endpoint that needs a permission they lack. Two admins deactivating each other at the same time leave one active.
 - **Sessions:** deactivation and password reset end existing sessions at once. A demoted user loses rights on the next request. A changed password ends other sessions but not the current one. Expired and made-up tokens give 401.
 - No response of any endpoint contains `passwordHash`, `tokenHash` or the password sent.
 
@@ -1181,6 +1287,7 @@ Split tests into independent files; Vitest runs them in parallel. API tests use 
 - manager, hr and admin still get every active employee, in the list and by id.
 - GET `/leave-balances?employeeId=` gives an employee 404 `EMPLOYEE_NOT_FOUND` for a hidden person, including a manager of another department who is not their own, and 403 `FORBIDDEN` for a department colleague and for their own manager from another department.
 - Announcements for another department or role are missing from the list, calendar and dashboard, and give 404 on PUT. `outToday` has only its three keys for all roles.
+- With a work location of distinctive name and coordinates, neither appears in `/attendance/today`, `/dashboard` or any location error for an employee or manager. After an accepted and a refused time in with distinctive coordinates, those appear nowhere in the stored database, the responses, the audit log or the request log.
 
 ### 7.2 Other server tests
 
@@ -1191,7 +1298,7 @@ Split tests into independent files; Vitest runs them in parallel. API tests use 
 | `avatar.test.ts`, serving | the three headers and `nosniff`; `If-None-Match` gives 304 without a body, but 401 when signed out and 404 after the person is deactivated; HEAD; missing or invalid `v` 400; unknown person, no picture and other `v` 404 with their codes; 404s carry `no-store`; a colleague (basic) may see it; a deactivated person's picture only with `employees.manage`; `avatarVersion` in list, details and `/auth/me` |
 | `avatar.test.ts`, audit | one `employee.updated` entry per upload and removal, with the summaries of 5.8 and without the version or image data |
 | `avatarStore.test.ts` | temporary directory: write, reopen, read; file name and place; a missing file reads as `null` and can be removed; a failed write leaves no `.tmp`; `removeUnusedAvatars` deletes old unused `.jpg` and `.tmp` files, and keeps used, recent and differently named files, and all files when there are no employees; a missing directory is fine |
-| `schemas.test.ts` | shared schemas and date helpers: leap days, time zones around midnight, `zonedDateTimeToIso` across a daylight saving change, half days, `leaveConflicts`, the role matrix, `UsernameSchema` (1, 2, 30 and 31 characters, "@", spaces, leading `.`, upper case), `PositionsSchema`, `managerRule` (each kind, the person themselves, inactive managers, hr and admin in the department, no department) |
+| `schemas.test.ts` | shared schemas and date helpers: leap days, time zones around midnight, `zonedDateTimeToIso` across a daylight saving change, half days, `leaveConflicts`, the role matrix, `UsernameSchema` (1, 2, 30 and 31 characters, "@", spaces, leading `.`, upper case), `PositionsSchema`, `managerRule` (each kind, the person themselves, inactive managers, hr and admin in the department, no department), the limits and messages of the work location schemas, `distanceMeters` (0 for the same point, one degree of latitude is about 111,195 m, across the 180th meridian, opposite points without `NaN`), `isInsideWorkLocation` (just inside, just outside, second of two areas, no areas) |
 | `auth.test.ts` | login by email and by username, each in mixed case; cookie attributes, logout, throttle and `Retry-After`; same answer for unknown email, unknown username, wrong and inactive; forced password change; bootstrap admin with the default and a given username |
 | `auth.test.ts`, throttle | after 3 failures by email and 2 by username, the right password gives 401 `INVALID_CREDENTIALS` by either name, not 429; the sixth attempt with one identifier gives 429, for a known and an unknown one alike; success clears the counters of both names; another account from the same IP is not affected |
 | `employees.test.ts` | CRUD, search, every account rule, `USERNAME_TAKEN` on create and PATCH (other case, inactive owner), keeping your own username, login with a changed username, cycle of length 1, 2 and 3 |
@@ -1203,9 +1310,11 @@ Split tests into independent files; Vitest runs them in parallel. API tests use 
 | `calendar.test.ts` | range edges, order, default scopes, dated and undated announcements |
 | `announcements.test.ts` | audiences, manager limited to own department and own posts |
 | `attendance.test.ts` | server time only, second time-in 409, parallel time-ins create one entry, past midnight, stale entry, several entries, corrections and overlap |
+| `workLocations.test.ts`, CRUD | create, list by name, update, delete; name taken in another case, on POST and PUT; keeping or respelling its own name; limits of each number, strings and extra keys 400; unknown id 404; an unchanged PUT writes nothing; the audit summaries of 5.8 without coordinates |
+| `workLocations.test.ts`, the check | for time in and time out and each role: inside, outside, inside the second of two, no position, accuracy 200 accepted and 201 refused, also right at the centre; outside by less than the accuracy is refused; a refusal leaves the database unchanged; state errors come before location errors; with no work location `{}` works and `locationRequired` is false; a malformed position is 400 even then; adding the first and deleting the last one take effect at once; corrections are not checked |
 | `dashboard.test.ts`, `audit.test.ts` | per role; no secrets or reasons in the audit log; paging |
 | `http.test.ts` | one test per general error code; 415 without a content type; OPTIONS 404; HEAD; unknown route 404 signed out; logging without the query; 500 hides the message (silence `console.error`) |
-| `jsonFileDataStore.test.ts` | temporary directory; reopen keeps data; 50 parallel changes; a throwing change alters nothing; invalid file rejected and left untouched; version 1 upgrade: the examples of section 3, the length limit with a suffix, same result on a second open, file unchanged by `open` and version 4 after the first change; version 2 upgrade: everything else kept, `avatarVersion: null` for each employee, inactive ones included, file unchanged by `open` and version 4 after the first change; version 3 upgrade: positions of active and inactive people, spellings that differ by case, a department without employees, an employee without a department; exactly one, several and no managers, an inactive person and a hand-made loop left alone, `updatedAt` kept, no audit entry, file unchanged by `open`; invalid version 1, 2 or 3 file, version 2 file without usernames, version 3 file without `avatarVersion` or with one that is not a UUID, or with `positions`, version 4 file without `positions`, and unknown version (5) rejected and left untouched |
+| `jsonFileDataStore.test.ts` | temporary directory; reopen keeps data; 50 parallel changes; a throwing change alters nothing; invalid file rejected and left untouched; version 1 upgrade: the examples of section 3, the length limit with a suffix, same result on a second open, file unchanged by `open` and version 5 after the first change; version 2 upgrade: everything else kept, `avatarVersion: null` for each employee, inactive ones included, file unchanged by `open` and version 5 after the first change; version 3 upgrade: positions of active and inactive people, spellings that differ by case, a department without employees, an employee without a department; exactly one, several and no managers, an inactive person and a hand-made loop left alone, `updatedAt` kept, no audit entry, file unchanged by `open`; version 4 upgrade: everything else kept, `workLocations: []`, file unchanged by `open` and version 5 after the first change; invalid version 1, 2, 3 or 4 file, version 2 file without usernames, version 3 file without `avatarVersion` or with one that is not a UUID, or with `positions`, version 4 file without `positions` or with `workLocations`, version 5 file without `workLocations`, and unknown version (6) rejected and left untouched |
 | `seed.test.ts` | seeded data passes the database schema; every position is in its department's list and every active employee follows `managerRule`; Sofia, not Marco, sees Priya's leave in full; refuses to overwrite and to run in production; `--force` removes the old pictures from the store |
 
 **Fixtures in `helpers/world.ts`.** Priya (Sales, reports to Marco) and Colin (Engineering, reports to Sofia) do not follow the automatic manager. Keep them: they are inserted directly, as an older file or a hand-edited one could contain them, and visibility reads only the stored `managerId`. Say so in their comments. Any PATCH of theirs, and any change of the managers of their department, can point them to its manager, so tests of the rule itself use people created through the API. Give both departments the positions "Staff" and "Analyst".
@@ -1229,6 +1338,9 @@ One file per page plus `http.test.ts` (every row of the failure table, the empty
 - Profile picture (mock `@/lib/avatarImage`, keeping the real `AvatarImageError`): "Upload picture" or "Change picture", and "Remove picture" only with a picture; choosing a file sends one PUT with the mocked base64, shows the status text and changes the image on the page and in the sidebar; both buttons are disabled while pending; an `AvatarImageError` shows its message and sends nothing; `INVALID_IMAGE` shows its message and keeps the old picture; "Keep picture" sends nothing; "Remove" sends one DELETE, shows the initials and moves focus to the `h1`; a failed DELETE stays in the dialog. `user.upload` skips files that `accept` excludes, so use `fireEvent.change` for those.
 - `avatarImage.test.ts`: the messages for a wrong type and a file that is too large, before anything is decoded. With stubs for `Image`, object URLs and the canvas: the centred crop of a landscape and a portrait picture, the lower quality steps, the message for an unreadable file, and the URL revoked on success and failure.
 - Time card: each state, stale notice, 409 reloads.
+- Time card, location (mock `@/lib/geolocation`, keeping the real `GeolocationError`): with `locationRequired` false it sends `{}` and never asks; with true it asks only on the press, shows the waiting text with the button disabled, and sends the position, for time in and time out; a `GeolocationError` shows its message, sends no POST and reloads; `LOCATION_REQUIRED` reloads, and the next press asks; `OUTSIDE_WORK_LOCATION` shows its message; leaving the page while waiting sends nothing.
+- `geolocation.test.ts`: every row of the message table, the options passed, and only the three values returned. jsdom has no `navigator.geolocation`; define it in the test and remove it afterwards.
+- Work locations: in the navigation for hr and admin only; the explanation and the empty text; field errors, an empty box included, send nothing; numbers are sent as numbers; "Use my current location" fills and rounds the coordinates and sends nothing, and fills nothing when too inaccurate or failed; `WORK_LOCATION_NAME_TAKEN` keeps the dialog open; the extra sentence when deleting the only one.
 - Dialogs: name and description, Escape cancels, locked while pending, failure stays inside, focus returns. Opening one logs no `console.error` or `console.warn`.
 
 #### Testing with Radix in jsdom
@@ -1238,7 +1350,7 @@ One file per page plus `http.test.ts` (every row of the failure table, the empty
 - Radix moves focus in a timer; use `waitFor`. Use exact button names, within the dialog.
 - jsdom applies no Tailwind styles and has no `matchMedia`. It has no canvas, does not load images and has no `URL.createObjectURL`.
 
-**Manual check in a browser**, against the production build: 360 px and desktop widths without page scrolling, keyboard only, reduced motion, contrast, and the calendar as each of the four demo users. Also upload a landscape JPEG, a phone photo taken upright, a transparent PNG and a WebP, and a text file renamed to `.jpg`; check the avatars in both themes; then sign out, sign in as another user in the same browser, and check in the network panel that every picture request goes to the server (200 or 304).
+**Manual check in a browser**, against the production build: 360 px and desktop widths without page scrolling, keyboard only, reduced motion, contrast, and the calendar as each of the four demo users. Also upload a landscape JPEG, a phone photo taken upright, a transparent PNG and a WebP, and a text file renamed to `.jpg`; check the avatars in both themes; then sign out, sign in as another user in the same browser, and check in the network panel that every picture request goes to the server (200 or 304). For the location: on `localhost`, add a work location with "Use my current location", time in, then simulate another place in the browser's developer tools and check that time out is refused; block the permission and check the message.
 
 ### 7.4 Verification commands
 
@@ -1816,6 +1928,8 @@ Use Radix only for Dialog, AlertDialog, Label and Slot. Selects, checkboxes, dat
 
 The browser only calls relative `/api/v1/...` URLs through the Vite proxy, so CORS is not needed. Ports 4000 and 5173 are taken by other software on this machine.
 
+**HTTPS for the location check.** Browsers share a position only in a secure context: HTTPS, or `localhost` on the same machine. Opened from a phone or another computer as `http://<address>`, the app works but cannot get a position, so nobody there can time in or out once a work location exists. Put an HTTPS reverse proxy in front before adding one, and set `COOKIE_SECURE=true`. The proxy must not send a `Permissions-Policy` header that turns `geolocation` off.
+
 Server environment variables, read from the process environment (no `.env` loader) and validated with Zod in `config.ts`. Invalid values log an error and exit with code 1.
 
 | Variable | Default | Rule |
@@ -1870,3 +1984,4 @@ Dates are relative to the day of seeding, on working days, and obey the leave ru
 - **Leave:** approved vacation for Ben covering today or the next working day; pending vacation for Elena and pending sick leave for Priya; approved leave for Sam next week; one rejected with a note; one half day. This shows every calendar difference: Elena sees Ben only as "On leave", Marco sees Ben and Elena in full, Sofia sees Priya and Sam.
 - **Holidays:** New Year's Day, Labor Day (May 1) and Christmas Day of this and next year. **Announcements:** one for everyone with dates, one for Engineering, one for the roles manager and hr, one without dates.
 - **Attendance:** closed entries for the last five working days for Marco, Elena, Ben and Sam, and one stale entry for Sam.
+- **Work locations:** none, so that the demo works from anywhere.
