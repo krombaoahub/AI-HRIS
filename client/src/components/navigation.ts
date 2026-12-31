@@ -8,6 +8,7 @@ import {
   Megaphone,
   PartyPopper,
   Plane,
+  Settings,
   Users,
   type LucideIcon,
 } from 'lucide-react';
@@ -29,6 +30,7 @@ const ITEMS: NavItem[] = [
   { to: '/announcements', label: 'Announcements', icon: Megaphone },
   { to: '/holidays', label: 'Holidays', icon: PartyPopper },
   { to: '/audit-log', label: 'Audit log', icon: History, permission: 'audit.view' },
+  { to: '/settings', label: 'Settings', icon: Settings, permission: 'settings.manage' },
 ];
 
 export function navItemsFor(role: Role): NavItem[] {

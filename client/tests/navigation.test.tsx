@@ -2,7 +2,7 @@ import type { Role } from '@app/shared';
 import { screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import { mockApi, ok } from './helpers/api';
-import { currentUser, dashboard } from './helpers/fixtures';
+import { currentUser, dashboard, ZONE } from './helpers/fixtures';
 import { renderApp } from './helpers/render';
 
 const COMMON = ['Dashboard', 'Calendar', 'Leave', 'Attendance', 'Employees'];
@@ -10,7 +10,7 @@ const NAV: Record<Role, string[]> = {
   employee: [...COMMON, 'Announcements', 'Holidays'],
   manager: [...COMMON, 'Announcements', 'Holidays'],
   hr: [...COMMON, 'Departments', 'Announcements', 'Holidays'],
-  admin: [...COMMON, 'Departments', 'Announcements', 'Holidays', 'Audit log'],
+  admin: [...COMMON, 'Departments', 'Announcements', 'Holidays', 'Audit log', 'Settings'],
 };
 
 function signedIn(role: Role) {
@@ -20,6 +20,11 @@ function signedIn(role: Role) {
     'GET /departments': ok([]),
     'GET /holidays': ok([]),
     'GET /audit-log': { status: 200, body: { data: [], total: 0 } },
+    'GET /settings': ok({
+      companyTimeZone: null,
+      defaultTimeZone: ZONE,
+      effectiveTimeZone: ZONE,
+    }),
   });
 }
 
@@ -39,6 +44,7 @@ describe.each(['employee', 'manager', 'hr', 'admin'] as const)('navigation for %
   it.each([
     ['/departments', 'Departments', 'GET /departments'],
     ['/audit-log', 'Audit log', 'GET /audit-log'],
+    ['/settings', 'Settings', 'GET /settings'],
   ])('guards %s', async (path, label, route) => {
     const api = signedIn(role);
     renderApp(path);
